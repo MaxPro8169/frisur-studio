@@ -9,7 +9,7 @@ const base = () => new URL('.', document.baseURI).href;
 async function fetchBytes(url: string, onProgress?: (f: number) => void): Promise<Uint8Array> {
   const res = await fetch(url);
   if (!res.ok) throw new Error('Modell konnte nicht geladen werden (' + res.status + ')');
-  const total = Number(res.headers.get('content-length')) || 3758596;
+  const total = Number(res.headers.get('content-length')) || (url.endsWith('.txt') ? 5011464 : 3758596);
   if (!res.body) return new Uint8Array(await res.arrayBuffer());
   const reader = res.body.getReader();
   const parts: Uint8Array[] = [];
@@ -36,7 +36,16 @@ export function getLandmarker(onProgress?: (f: number) => void): Promise<FaceLan
   if (loading) return loading;
   loading = (async () => {
     const fileset = await FilesetResolver.forVisionTasks(base() + 'wasm');
-    const model = await fetchBytes(base() + 'models/face_landmarker.bin', onProgress);
+    let model: Uint8Array;
+    try {
+      model = await fetchBytes(base() + 'models/face_landmarker.bin', onProgress);
+    } catch {
+      // Fallback für Hosts, die nur Textdateien ausliefern: Modell als Base64
+      const txt = new TextDecoder().decode(await fetchBytes(base() + 'models/face_landmarker.b64.txt', onProgress));
+      const bin = atob(txt.trim());
+      model = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) model[i] = bin.charCodeAt(i);
+    }
     let lastErr: unknown;
     for (const delegate of ['GPU', 'CPU'] as const) {
       try {
