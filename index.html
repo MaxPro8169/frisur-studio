@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Frisur Studio 3D</title>
+<meta name="claude:search" content="3D-Frisurenstudio: Kopf per Kamera, Video oder Fotos scannen und als 3D-Modell rundum ansehen. Über 30 Herrenfrisuren wie Taper Fade, French Crop, Quiff, Curtains, Mullet oder Locken anprobieren, Längen, Fade, Scheitel, Struktur und Farbe einstellen. Gesichtsform-Analyse mit Empfehlungen und Friseur-Karte mit Aufsatzgrößen. Ähnlich einem virtuellen Barber-Spiegel.">
+<meta name="theme-color" content="#d7263d">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Frisur Studio">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@600;800&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="pole" aria-hidden="true"></span><b>Frisur Studio</b><small>3D</small></div>
+  <div class="top-actions">
+    <span id="scanState" class="scan-state">Demo-Kopf</span>
+    <button id="btnScan" class="btn primary">Kopf scannen</button>
+  </div>
+</header>
+
+<main class="app">
+  <section class="stage" id="stage">
+    <div id="canvasHost" class="canvas-host"></div>
+    <div class="stage-title">
+      <span id="styleName">Frisur wählen</span>
+      <small id="styleMeta"></small>
+    </div>
+    <div id="busy" class="busy" hidden><span class="spinner"></span><span id="busyText">Frisur wird berechnet …</span></div>
+    <nav class="views" aria-label="Ansicht">
+      <button data-view="front">Vorne</button>
+      <button data-view="left">Links</button>
+      <button data-view="right">Rechts</button>
+      <button data-view="back">Hinten</button>
+      <button data-view="top">Oben</button>
+      <button id="btnRotate" aria-pressed="false">Drehen</button>
+      <button id="btnBefore" aria-pressed="false" title="Kopf mit deinen echten Haaren aus dem Scan">Vorher</button>
+    </nav>
+    <div id="welcome" class="welcome">
+      <h1>Dein Kopf in 3D.<br>Jede Frisur zum Anprobieren.</h1>
+      <p class="lead">Scanne deinen Kopf mit der Kamera, einem kurzen Video oder Fotos. Die App erkennt Gesichtsform, Haaransatz, Haarfarbe und Haarstruktur und schlägt passende Schnitte vor.</p>
+      <div class="row">
+        <button class="btn primary big" data-open-scan>Jetzt scannen</button>
+        <button class="btn ghost big" id="btnDemo">Demo ansehen</button>
+      </div>
+      <p class="fine">Alles wird auf deinem Gerät berechnet. Keine Fotos verlassen dein Gerät.</p>
+    </div>
+  </section>
+
+  <aside class="panel">
+    <div class="tabs" role="tablist">
+      <button role="tab" data-tab="styles" aria-selected="true">Frisuren</button>
+      <button role="tab" data-tab="edit" aria-selected="false">Anpassen</button>
+      <button role="tab" data-tab="analysis" aria-selected="false">Analyse</button>
+      <button role="tab" data-tab="favs" aria-selected="false">Favoriten</button>
+    </div>
+
+    <div class="tab" id="tab-styles">
+      <div class="chips scroll" id="cats"></div>
+      <input id="search" class="search" type="search" placeholder="Suchen, z. B. Fade, Locken, Pony" aria-label="Frisur suchen">
+      <div id="styleList" class="style-list"></div>
+    </div>
+
+    <div class="tab" id="tab-edit" hidden>
+      <div class="edit-actions">
+        <button class="btn" id="btnUndo" disabled>Rückgängig</button>
+        <button class="btn" id="btnReset">Zurücksetzen</button>
+        <button class="btn primary" id="btnFav">Als Favorit speichern</button>
+      </div>
+      <div id="controls"></div>
+      <section class="card">
+        <h3>Friseur-Karte</h3>
+        <p class="fine">Zeig das deinem Friseur. Aufsatzgrößen in mm für die Maschine.</p>
+        <pre id="barber" class="barber"></pre>
+        <button class="btn" id="btnCopy">Kopieren</button>
+      </section>
+      <section class="card">
+        <h3>Darstellung</h3>
+        <label class="field"><span>Detailgrad</span>
+          <select id="quality">
+            <option value="6000">Schnell (ältere Geräte)</option>
+            <option value="11000">Normal</option>
+            <option value="18000">Hoch</option>
+            <option value="26000">Maximal (PC)</option>
+          </select>
+        </label>
+      </section>
+    </div>
+
+    <div class="tab" id="tab-analysis" hidden>
+      <div id="analysis"></div>
+    </div>
+
+    <div class="tab" id="tab-favs" hidden>
+      <p class="fine">Gespeicherte Looks zum Vergleichen. Tippe einen an, um ihn wieder zu laden.</p>
+      <div id="favList" class="fav-grid"></div>
+    </div>
+  </aside>
+</main>
+
+<div id="scanDlg" class="dlg" hidden role="dialog" aria-modal="true" aria-labelledby="scanTitle">
+  <div class="dlg-box">
+    <button class="dlg-x" id="scanClose" aria-label="Schließen">×</button>
+    <div id="scanChoose">
+      <h2 id="scanTitle">Kopf scannen</h2>
+      <ul class="tips">
+        <li>Helles, gleichmäßiges Licht von vorne, kein Gegenlicht</li>
+        <li>Haare aus der Stirn streichen, damit der Haaransatz erkannt wird</li>
+        <li>Brille ab, neutraler Gesichtsausdruck, Mund zu</li>
+      </ul>
+      <div class="scan-opts">
+        <button class="opt" id="optLive"><b>Live mit Kamera</b><span>Kopf langsam drehen, die App nimmt automatisch die besten Bilder auf.</span></button>
+        <label class="opt"><b>Video hochladen</b><span>5–10 Sekunden: geradeaus, langsam nach links, nach rechts, kurz nach unten.</span>
+          <input type="file" id="inVideo" accept="video/*" capture="user" hidden></label>
+        <div class="opt photos"><b>Fotos</b><span>Mindestens ein Foto von vorne. Seitenfotos (ca. 30°) machen den Scan genauer.</span>
+          <div class="slots">
+            <label class="slot" data-slot="0">Vorne<input type="file" accept="image/*" capture="user" hidden></label>
+            <label class="slot" data-slot="1">Nach links gedreht<input type="file" accept="image/*" capture="user" hidden></label>
+            <label class="slot" data-slot="2">Nach rechts gedreht<input type="file" accept="image/*" capture="user" hidden></label>
+            <label class="slot" data-slot="3">Blick nach unten<input type="file" accept="image/*" capture="user" hidden></label>
+          </div>
+          <div class="row">
+            <label class="btn">Mehrere Fotos wählen<input type="file" id="inPhotos" accept="image/*" multiple hidden></label>
+            <button class="btn primary" id="btnPhotosGo" disabled>Fotos auswerten</button>
+          </div>
+        </div>
+      </div>
+      <p class="fine">Die Berechnung läuft komplett auf deinem Gerät.</p>
+    </div>
+    <div id="scanLive" hidden>
+      <div class="live">
+        <video id="liveVideo" playsinline muted></video>
+        <canvas id="liveOverlay"></canvas>
+        <div class="live-hint" id="liveHint">Kamera wird gestartet …</div>
+      </div>
+      <ol class="steps" id="liveSteps"></ol>
+      <div class="row">
+        <button class="btn" id="liveCancel">Abbrechen</button>
+        <button class="btn primary" id="liveDone" disabled>Fertig</button>
+      </div>
+    </div>
+    <div id="scanWork" hidden>
+      <div class="work"><span class="spinner"></span><p id="workText">Wird vorbereitet …</p></div>
+      <div class="bar"><i id="workBar"></i></div>
+    </div>
+    <div id="scanErr" hidden>
+      <p id="errText" class="err"></p>
+      <button class="btn" id="errBack">Zurück</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast" hidden></div>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>
