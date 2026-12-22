@@ -565,6 +565,7 @@ async function finishCapture(cap: Capture) {
 
 const PHASES: Phase[] = ['front', 'hairline', 'turn', 'top'];
 let skipped = false;
+let sayT = 0;
 
 async function runLive(mode: ScanMode) {
   primeVoice();
@@ -588,6 +589,10 @@ async function runLive(mode: ScanMode) {
           const txt = phaseText(st.phase, mode);
           $('liveSay').textContent = txt;
           if (txt) say(txt, true);
+          // Ansage nach ein paar Sekunden ausblenden, damit der Fortschrittsring frei ist
+          clearTimeout(sayT);
+          const ph = st.phase;
+          if (ph === 'turn' || ph === 'top') sayT = window.setTimeout(() => live?.session.phase === ph && ($('liveSay').textContent = ''), 8000);
           $('liveSkip').hidden = st.phase !== 'hairline';
         }
         $('liveHint').textContent = st.hint + (st.phase === 'turn' && st.speed > 55 && mode !== 'schnell' ? ' – etwas langsamer!' : '');
