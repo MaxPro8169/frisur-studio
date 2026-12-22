@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { CANON_F } from '../data/canonical';
 import { add, clamp, dot, getP, invSim, lerp, mul, norm, smooth, sub, V3 } from '../math';
 import { NV, Scan, vertexNormals, View } from '../scan/reconstruct';
+import { HullData, hullR, NPHI, NTH, TH_MAX } from '../scan/hull';
 import { LIGHT } from '../render/lights';
 
 /* ------------------------------------------------------------------ Schädel */
@@ -146,8 +147,8 @@ export interface HeadModel {
   browY: number;
 }
 
-export function makeHeadModel(pts: Float32Array): HeadModel {
-  const skull = fitSkull(pts);
+export function makeHeadModel(pts: Float32Array, skullOverride?: Skull): HeadModel {
+  const skull = skullOverride ?? fitSkull(pts);
   const face = new FaceDepth(pts);
   const eyeY = (pts[33 * 3 + 1] + pts[263 * 3 + 1]) / 2;
   const browY = (pts[105 * 3 + 1] + pts[334 * 3 + 1]) / 2;
@@ -581,7 +582,17 @@ export function headMaterial(views: View[]): THREE.ShaderMaterial {
 }
 
 /** Fotogewichte und UVs je Vertex berechnen und als Three-Geometrie ausgeben */
-function finalize(g: GeoData, views: View[], skinM: SkinModel | null): THREE.BufferGeometry {
+/** liegt p von der Ansicht aus hinter dem Gesicht (z. B. Hals unter dem Kinn)? */
+function occludedByFace(hm: HeadModel, p: V3, cam: V3): boolean {
+  for (let t = 0.6; t < 14; t += 0.6) {
+    const q: V3 = [p[0] + cam[0] * t, p[1] + cam[1] * t, p[2] + cam[2] * t];
+    const fz = hm.face.at(q[0], q[1]);
+    if (fz === fz && q[2] < fz - 0.35 && q[2] > fz - 6) return true;
+  }
+  return false;
+}
+
+function finalize(g: GeoData, views: View[], skinM: SkinModel | null, hm?: HeadModel): THREE.BufferGeometry {
   const n = g.pos.length / 3;
   const uvs = Array.from({ length: MAXV }, () => new Float32Array(n * 2));
   const wSkin = new Float32Array(n * 4), wRaw = new Float32Array(n * 4);
@@ -598,6 +609,7 @@ function finalize(g: GeoData, views: View[], skinM: SkinModel | null): THREE.Buf
       if (x < 2 || y < 2 || x > v.canvas.width - 2 || y > v.canvas.height - 2) continue;
       const facing = dot(nn, v.camDir);
       let w = smooth(0.12, 0.55, facing) ** 1.5;
+      if (w > 0 && hm && !g.lm && occludedByFace(hm, p, v.camDir)) w = 0;
       if (v.label === 'Front') w *= 1.6;
       if (w <= 0) continue;
       wRaw[i * 4 + vi] = w;
@@ -651,6 +663,82 @@ export interface HeadBuild {
   group: THREE.Group;
   material: THREE.ShaderMaterial;
   skinRGB: V3;
+  /** Teile, die in der Scan-Ansicht („Vorher“) durch die Hülle ersetzt werden (Schädel, Kiefer-Unterseite, Ohren) */
+  bald: THREE.Object3D[];
+  /** gescannter Kopf mit echten Haaren (nur „Vorher“) */
+  scanned: THREE.Mesh | null;
+  setBefore(on: boolean): void;
+}
+
+/* ------------------------------------------------------------------ Scan-Hülle */
+
+const hullVert = /* glsl */ `
+varying vec2 vUv; varying vec3 vN;
+void main(){
+  vUv = uv;
+  vN = normalize(mat3(modelMatrix)*normal);
+  gl_Position = projectionMatrix*viewMatrix*modelMatrix*vec4(position,1.0);
+}`;
+const hullFrag = /* glsl */ `
+precision highp float;
+uniform sampler2D map; uniform vec3 keyDir;
+varying vec2 vUv; varying vec3 vN;
+void main(){
+  vec3 c = texture2D(map, vUv).rgb;
+  float key = max(dot(normalize(vN), normalize(keyDir)), 0.0);
+  gl_FragColor = vec4(c*(0.86 + 0.18*key), 1.0);
+  #include <colorspace_fragment>
+}`;
+
+function buildHullMesh(hm: HeadModel, h: HullData): THREE.Mesh {
+  const NU = NPHI * 2, NVv = NTH * 2;
+  const pos: number[] = [], uv: number[] = [], idx: number[] = [];
+  for (let j = 0; j <= NVv; j++) {
+    const th = (j / NVv) * TH_MAX;
+    for (let i = 0; i <= NU; i++) {
+      const ph = (i / NU) * Math.PI * 2;
+      const d: V3 = [Math.sin(th) * Math.sin(ph), Math.cos(th), Math.sin(th) * Math.cos(ph)];
+      const r = hullR(h, d);
+      let p: V3 = [h.c[0] + d[0] * r, h.c[1] + d[1] * r, h.c[2] + d[2] * r];
+      // Gesicht kommt vom genauen Landmarken-Netz: Hülle dort dahinter legen
+      if (d[2] > 0) {
+        const fz = hm.face.at(p[0], p[1]);
+        if (fz === fz && p[2] > fz - 0.15) p = [p[0], p[1], fz - 0.15];
+      }
+      pos.push(...p);
+      uv.push(i / NU, 1 - j / NVv);
+    }
+  }
+  // unterhalb des Kinns übernimmt das Hals-Modell (die Hülle ist dort grob: Kragen, Schultern)
+  const mouthY = hm.pts[14 * 3 + 1];
+  const earZ = hm.ears[0].c[2];
+  const low = (v: number) => pos[v * 3 + 1] < mouthY && pos[v * 3 + 2] > earZ + 1.2;
+  for (let j = 0; j < NVv; j++)
+    for (let i = 0; i < NU; i++) {
+      const a = j * (NU + 1) + i, b = a + 1, c = a + NU + 1, d = c + 1;
+      if (!(low(a) && low(c) && low(b))) idx.push(a, c, b);
+      if (!(low(b) && low(c) && low(d))) idx.push(b, c, d);
+    }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  // Normalen nach außen
+  const n = geo.getAttribute('normal') as THREE.BufferAttribute;
+  let s = 0;
+  for (let i = 0; i < n.count; i += 37) s += Math.sign(n.getX(i) * (pos[i * 3] - h.c[0]) + n.getY(i) * (pos[i * 3 + 1] - h.c[1]) + n.getZ(i) * (pos[i * 3 + 2] - h.c[2]));
+  if (s < 0) {
+    for (let i = 0; i < idx.length; i += 3) [idx[i + 1], idx[i + 2]] = [idx[i + 2], idx[i + 1]];
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+  }
+  const tex = new THREE.CanvasTexture(h.tex);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.anisotropy = 4;
+  const mat = new THREE.ShaderMaterial({ uniforms: { map: { value: tex }, keyDir: { value: LIGHT.key } }, vertexShader: hullVert, fragmentShader: hullFrag });
+  return new THREE.Mesh(geo, mat);
 }
 
 export function buildHead(hm: HeadModel, scan: Scan | null): HeadBuild {
@@ -659,9 +747,37 @@ export function buildHead(hm: HeadModel, scan: Scan | null): HeadBuild {
   const skin: V3 = sm ? sm.rgb : SKIN_DEFAULT;
   const material = headMaterial(views);
   const group = new THREE.Group();
-  for (const g of [buildFaceGeo(hm, skin), buildSkullGeo(hm, skin), buildJawGeo(hm, skin), buildEarGeo(hm, skin), buildNeckGeo(hm, skin)]) {
-    const mesh = new THREE.Mesh(finalize(g, views, sm), material);
+  const bald: THREE.Object3D[] = [];
+  const parts: [GeoData, boolean][] = [
+    [buildFaceGeo(hm, skin), false],
+    [buildSkullGeo(hm, skin), true],
+    [buildJawGeo(hm, skin), true],
+    [buildEarGeo(hm, skin), true],
+    [buildNeckGeo(hm, skin), false],
+  ];
+  for (const [g, isBald] of parts) {
+    const mesh = new THREE.Mesh(finalize(g, views, sm, hm), material);
     group.add(mesh);
+    if (isBald) bald.push(mesh);
   }
-  return { group, material, skinRGB: skin };
+  let scanned: THREE.Mesh | null = null;
+  if (scan?.hull) {
+    scanned = buildHullMesh(hm, scan.hull);
+    scanned.visible = false;
+    group.add(scanned);
+  }
+  return {
+    group,
+    material,
+    skinRGB: skin,
+    bald,
+    scanned,
+    setBefore(on: boolean) {
+      material.uniforms.rawMode.value = on ? 1 : 0;
+      if (scanned) {
+        scanned.visible = on;
+        for (const b of bald) b.visible = !on;
+      }
+    },
+  };
 }

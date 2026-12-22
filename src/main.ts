@@ -4,7 +4,13 @@ import { Analysis, analyze, HAIRTYPE_NAMES, HairType, SHAPE_NAMES, FaceShape } f
 import { buildHead, HeadBuild, HeadModel, makeHeadModel } from './head/head';
 import { buildHair, HairBuild, Hairline, HairParams } from './hair/hair';
 import { Viewer, ViewName } from './render/viewer';
-import { framesFromPhotos, framesFromVideo, startLive, STEPS } from './scan/capture';
+import { framesFromPhotos } from './scan/capture';
+import { LiveHandle, phaseText, primeVoice, say, setVoice, startLive360 } from './scan/live';
+import { scanFromCapture } from './scan/pipeline';
+import { fitSkullToHull } from './scan/hull';
+import { getSegmenter } from './scan/segmenter';
+import { Capture, Phase, ScanMode, ScanSession, Status } from './scan/turntable';
+import { CurrentHair, estimateCurrent, headMeasures } from './analysis/current';
 import { getLandmarker } from './scan/detector';
 import { buildScan, Frame, Scan } from './scan/reconstruct';
 import { barberCard, CATEGORY_NAMES, Category, DEFAULTS, FADE_NAMES, FLOW_NAMES, fmtLen, recommend, Rec, Style, STYLES } from './styles/catalog';
@@ -35,6 +41,7 @@ interface State {
   query: string;
   recs: Rec[];
   before: boolean;
+  mine: CurrentHair | null;
 }
 
 const coarse = matchMedia('(pointer: coarse)').matches;
@@ -57,22 +64,46 @@ const S: State = {
   query: '',
   recs: [],
   before: false,
+  mine: null,
 };
 
 /* ------------------------------------------------------------------ Aufbau */
 
 function setScan(scan: Scan | null) {
   S.scan = scan;
-  S.hm = makeHeadModel(scan ? scan.pts : new Float32Array(CANON_V));
+  if (import.meta.env.DEV && scan?.hull && location.search.includes('refit')) {
+    const h0 = makeHeadModel(scan.pts);
+    scan.skull = fitSkullToHull(h0.skull, scan.hull, h0);
+    Object.assign(window, { __S: S });
+  }
+  S.hm = makeHeadModel(scan ? scan.pts : new Float32Array(CANON_V), scan?.skull);
   S.head?.group.traverse((o) => (o as THREE_Mesh).geometry?.dispose?.());
   S.head = buildHead(S.hm, scan);
   viewer.set('head', S.head.group);
   S.analysis = analyze(S.hm, scan);
+  S.mine = null;
+  if (scan?.hull) {
+    try {
+      S.mine = estimateCurrent(S.hm, scan.hull, scan.info?.hairUp ?? null, scan.info?.hairNat ?? null, scan.info?.scale ?? 1);
+      const m = S.mine.hairline;
+      Object.assign(S.analysis.hairline, { sideburnY: m.sideburnY, napeY: m.napeY, profile: m.profile });
+    } catch (e) {
+      console.warn('Frisur-Erkennung fehlgeschlagen', e);
+    }
+  }
   S.hairline = { ...S.analysis.hairline };
   S.myType = S.analysis.hairType;
   if (S.analysis.hairColor) S.params.color = boostColor(S.analysis.hairColor);
+  if (S.mine) {
+    const c = S.mine.colorRGB ?? S.analysis.hairColor;
+    if (c) S.mine.params.color = boostColor(c);
+    const t = S.myType;
+    if (t === 'wellig') Object.assign(S.mine.params, { curl: 0.45, curlSize: 3.5, curlType: 'wave' });
+    if (t === 'lockig') Object.assign(S.mine.params, { curl: 0.8, curlSize: 1.8, curlType: 'curl' });
+    if (t === 'kraus') Object.assign(S.mine.params, { curl: 1, curlSize: 0.9, curlType: 'coil' });
+  }
   S.recs = recommend(S.analysis, S.myType);
-  $('scanState').textContent = scan ? `Dein Scan · ${scan.views.length} Ansichten` : 'Demo-Kopf';
+  $('scanState').textContent = scan ? (scan.hull ? 'Dein 3D-Scan · rundum' : `Dein Scan · ${scan.views.length} Ansichten`) : 'Demo-Kopf';
   $('btnBefore').hidden = !scan;
   setBefore(false);
 }
@@ -104,13 +135,20 @@ function regenHair(delay = 90) {
   }, delay);
 }
 
+/** Katalog-Frisur oder die erkannte eigene Frisur */
+function styleById(id: string): Style | undefined {
+  if (id === 'mine' && S.mine)
+    return { id: 'mine', name: 'Deine Frisur (erkannt)', cats: [], desc: 'So sehen deine Haare laut Scan gerade aus. Von hier aus kannst du Längen ändern oder zu jeder anderen Frisur wechseln.', p: S.mine.params, face: [1, 1, 1, 1, 1, 1], hair: [1, 1, 1, 1], rec: 1, care: 'gering' };
+  return STYLES.find((s) => s.id === id);
+}
+
 /** Haarstruktur des Nutzers auf eine Vorlage übertragen */
 function effectiveParams(): HairParams {
   const p = { ...S.params };
   if (!S.useMyTexture) return p;
-  const st = STYLES.find((s) => s.id === S.styleId);
+  const st = styleById(S.styleId);
   const styleCurl = st?.p.curl ?? 0;
-  if (styleCurl > 0.45) return p; // Lockenfrisur bleibt lockig
+  if (styleCurl > 0.45 || S.styleId === 'mine') return p; // Lockenfrisur / eigene Frisur bleibt wie sie ist
   if (S.myType === 'wellig' && p.curl < 0.4) Object.assign(p, { curl: 0.45, curlSize: 3.5, curlType: 'wave' });
   if (S.myType === 'lockig' && p.curl < 0.7) Object.assign(p, { curl: 0.8, curlSize: 1.8, curlType: 'curl', volume: Math.max(p.volume, 0.7) });
   if (S.myType === 'kraus' && p.curl < 0.9) Object.assign(p, { curl: 1, curlSize: 0.9, curlType: 'coil', volume: Math.max(p.volume, 0.85) });
@@ -118,10 +156,10 @@ function effectiveParams(): HairParams {
 }
 
 function applyStyle(id: string, record = true) {
-  const st = STYLES.find((s) => s.id === id);
+  const st = styleById(id);
   if (!st) return;
   if (record) pushUndo();
-  const color = S.params.color, tip = S.params.tip;
+  const color = id === 'mine' ? st.p.color ?? S.params.color : S.params.color, tip = S.params.tip;
   S.styleId = id;
   S.params = { ...DEFAULTS, ...st.p, color, tip };
   $('styleName').textContent = st.name;
@@ -140,7 +178,7 @@ function pushUndo() {
 function setBefore(on: boolean) {
   S.before = on;
   $('btnBefore').setAttribute('aria-pressed', String(on));
-  if (S.head) S.head.material.uniforms.rawMode.value = on ? 1 : 0;
+  S.head?.setBefore(on);
   viewer.set('hair', on ? null : S.hair?.group ?? null);
   viewer.invalidate();
 }
@@ -157,7 +195,16 @@ function renderStyles() {
   const recMap = new Map(S.recs.map((r) => [r.style.id, r]));
   let list: Style[] = S.cat === 'empfohlen' ? S.recs.map((r) => r.style) : STYLES.filter((s) => S.cat === 'alle' || s.cats.includes(S.cat as Category));
   if (q) list = STYLES.filter((s) => (s.name + ' ' + s.desc + ' ' + s.cats.join(' ') + ' ' + (s.p.fade ? FADE_NAMES[s.p.fade] : '')).toLowerCase().includes(q));
-  $('styleList').innerHTML = list
+  const m = S.mine;
+  const mineCard =
+    m && (!q || 'deine frisur jetzt aktuell'.includes(q))
+      ? `<button class="style mine-card" data-style="mine" aria-current="${S.styleId === 'mine'}">
+        <b>Deine Frisur (erkannt)</b><span class="match">Scan</span>
+        <p>Oben ${fmtLen(m.params.top)} · vorne ${fmtLen(m.params.front)} · Seiten ${fmtLen(m.params.sides)} · hinten ${fmtLen(m.params.back)}${m.similar ? ` – ähnlich wie „${esc(m.similar.name)}“` : ''}.</p>
+        <div class="tags"><span class="hl">Ausgangspunkt</span>${m.params.fade !== 'none' ? `<span>${esc(FADE_NAMES[m.params.fade])}</span>` : ''}${m.params.part !== 'none' ? `<span>${m.params.part === 'center' ? 'Mittelscheitel' : 'Seitenscheitel'}</span>` : ''}</div>
+      </button>`
+      : '';
+  $('styleList').innerHTML = mineCard + list
     .map((s) => {
       const r = recMap.get(s.id);
       const pct = r ? Math.round(r.score * 100) : 0;
@@ -276,7 +323,7 @@ function renderControls() {
 }
 
 function renderBarber() {
-  const st = STYLES.find((s) => s.id === S.styleId);
+  const st = styleById(S.styleId);
   $('barber').textContent = barberCard(st?.name ?? 'Eigene Frisur', S.params);
 }
 
@@ -346,6 +393,7 @@ function renderAnalysis() {
     <div class="bars">${shapes.map((k, i) => bar(SHAPE_NAMES[k], a.shape.scores[k], 1, Math.round(a.shape.scores[k] * 100) + ' %', i === 0)).join('')}</div>
     <ul class="tiplist">${SHAPE_TIPS[a.shape.top].map((t) => `<li>${t}</li>`).join('')}</ul>
   </section>
+  ${mineSection()}
   <section class="card">
     <h3>Proportionen</h3>
     <p class="fine">Bezogen auf die Wangenknochen-Breite (100 %).</p>
@@ -387,7 +435,44 @@ function renderAnalysis() {
         <div class="row"><button class="btn" data-open-scan>Neu scannen</button><button class="btn" id="btnDelScan">Scan löschen</button></div></section>`
       : ''
   }
-  <p class="fine">Alle Werte sind Schätzungen aus Kamerabildern, keine medizinische Diagnose. Längen sind auf eine durchschnittliche Kopfgröße skaliert.</p>`;
+  <p class="fine">Alle Werte sind Schätzungen aus Kamerabildern, keine medizinische Diagnose. ${S.scan?.info ? 'Maße über deine Iris (≈ 11,7 mm) auf echte Größe skaliert.' : 'Längen sind auf eine durchschnittliche Kopfgröße skaliert.'}</p>`;
+}
+
+const cm = (v: number) => v.toFixed(1).replace('.', ',') + ' cm';
+function mineSection() {
+  const scan = S.scan;
+  if (!scan?.info) return '';
+  const hmz = headMeasures(S.hm);
+  const m = S.mine;
+  const fadeTxt = m ? (m.params.fade === 'none' ? 'kein Fade' : FADE_NAMES[m.params.fade]) : '';
+  return `<section class="card">
+    <h3>Dein Kopf</h3>
+    <dl class="kv">
+      <dt>Kopfumfang (über den Brauen)</dt><dd>ca. ${cm(hmz.circumference)}</dd>
+      <dt>Kopfbreite / -länge</dt><dd>${cm(hmz.width)} / ${cm(hmz.length)}</dd>
+      <dt>Stirnhöhe</dt><dd>${cm(S.hairline.centerY - S.hm.browY)}</dd>
+      <dt>Erfassung</dt><dd>${scan.hull ? (scan.info.closed ? 'rundum (360°)' : 'teilweise – Hinterkopf geschätzt') : 'nur Gesicht'}</dd>
+    </dl>
+  </section>
+  ${
+    m
+      ? `<section class="card">
+    <h3>Deine jetzige Frisur</h3>
+    <dl class="kv">
+      <dt>Oberkopf</dt><dd>${fmtLen(m.params.top)}</dd>
+      <dt>Vorne / Pony</dt><dd>${fmtLen(m.params.front)}</dd>
+      <dt>Seiten</dt><dd>${fmtLen(m.params.sides)}</dd>
+      <dt>Hinterkopf</dt><dd>${fmtLen(m.params.back)}</dd>
+      <dt>Übergang</dt><dd>${esc(fadeTxt)}</dd>
+      <dt>Richtung</dt><dd>${esc(FLOW_NAMES[m.params.flow])}</dd>
+      ${m.similar ? `<dt>Am ähnlichsten</dt><dd>${esc(m.similar.name)}</dd>` : ''}
+    </dl>
+    ${m.notes.length ? `<ul class="tiplist">${m.notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}
+    <p class="fine">Aus der 3D-Form deiner Haare gemessen (Haardicke über der Kopfhaut). Liegende Haare wirken kürzer, als sie sind – stell die Längen bei Bedarf mit den Reglern nach.</p>
+    <div class="row"><button class="btn primary" data-style="mine">Als Ausgangspunkt nehmen</button><button class="btn" id="btnShowScan">Scan ansehen (Vorher)</button></div>
+  </section>`
+      : ''
+  }`;
 }
 
 /* ------------------------------------------------------------------ Favoriten */
@@ -402,7 +487,7 @@ let favCache: Favorite[] = [];
 
 /* ------------------------------------------------------------------ Scan-Dialog */
 
-let live: { stop: () => void; collector: { frames(): Frame[] } } | null = null;
+let live: LiveHandle | null = null;
 const slots: (File | null)[] = [null, null, null, null];
 
 function dlgShow(part: 'scanChoose' | 'scanLive' | 'scanWork' | 'scanErr') {
@@ -412,6 +497,7 @@ function openScan() {
   $('scanDlg').hidden = false;
   dlgShow('scanChoose');
   getLandmarker().catch(() => {});
+  getSegmenter().catch(() => {});
 }
 function closeScan() {
   live?.stop();
@@ -447,35 +533,139 @@ async function finishFrames(frames: Frame[]) {
   }
 }
 
-async function runLive() {
-  dlgShow('scanLive');
-  const steps = $('liveSteps');
-  steps.innerHTML = STEPS.map((s) => `<li data-step="${s.id}">${s.text}</li>`).join('');
-  $('liveHint').textContent = 'Kamera wird gestartet …';
+/** Ergebnis eines Rundum-/Schnell-Scans zum 3D-Kopf verarbeiten */
+async function finishCapture(cap: Capture) {
+  if (import.meta.env.DEV) Object.assign(window, { __cap: cap, __S: S });
   try {
-    await getLandmarker((f) => ($('liveHint').textContent = `Gesichtserkennung lädt … ${Math.round(f * 100)} %`));
-    live = await startLive($('liveVideo') as HTMLVideoElement, $('liveOverlay') as HTMLCanvasElement, (s) => {
-      const lis = steps.querySelectorAll('li');
-      const next = s.done.findIndex((d) => !d);
-      lis.forEach((li, i) => {
-        li.classList.toggle('ok', s.done[i]);
-        li.classList.toggle('now', i === next);
-      });
-      ($('liveDone') as HTMLButtonElement).disabled = !s.done[0];
-      $('liveHint').textContent = !s.face
-        ? 'Gesicht in das Oval bringen'
-        : (next < 0 ? 'Perfekt! Tippe auf „Fertig“.' : STEPS[next].text) + `  ·  ${Math.round(Math.abs(s.yaw))}° ${s.yaw < -2 ? '←' : s.yaw > 2 ? '→' : ''}`;
-      if (s.done.every(Boolean)) setTimeout(() => live && $('liveDone').click(), 600);
-    });
+    work('3D-Kopf wird berechnet …', 0.02);
+    const scan = await scanFromCapture(cap, (t, f) => work(t, f));
+    setScan(scan);
+    if (S.mine) {
+      applyStyle('mine', false);
+      setBefore(true);
+    }
+    regenHair(10);
+    renderAll();
+    $('welcome').hidden = true;
+    closeScan();
+    viewer.setView('three');
+    const msg = S.mine
+      ? `Scan fertig! Deine Frisur wurde erkannt${S.mine.similar ? ` (ähnlich „${S.mine.similar.name}“)` : ''}. Wähle links eine andere Frisur zum Wechseln.`
+      : scan.hull
+        ? 'Scan fertig! Dreh deinen Kopf mit dem Finger.'
+        : 'Scan fertig – aber nur das Gesicht. Für den ganzen Kopf den Rundum-Scan nutzen.';
+    toast(msg);
+    say(S.mine ? 'Fertig. Deine jetzige Frisur ist erkannt. Du kannst jetzt andere Frisuren ausprobieren.' : 'Fertig.', true);
+    saveScan(scan).catch((e) => console.warn('Speichern fehlgeschlagen', e));
+  } catch (e) {
+    console.error(e);
+    fail('Scan fehlgeschlagen: ' + (e as Error).message);
+  }
+}
+
+const PHASES: Phase[] = ['front', 'hairline', 'turn', 'top'];
+let skipped = false;
+
+async function runLive(mode: ScanMode) {
+  primeVoice();
+  dlgShow('scanLive');
+  skipped = false;
+  $('liveHint').textContent = 'Wird vorbereitet …';
+  $('liveSay').textContent = '';
+  ($('liveDone') as HTMLButtonElement).disabled = true;
+  $('liveSkip').hidden = true;
+  $('livePhases').querySelector('[data-ph="turn"]')!.textContent = mode === 'schnell' ? 'Kopf drehen' : 'Rundum drehen';
+  updatePhases('front');
+  let doneT = 0;
+  try {
+    live = await startLive360(
+      $('liveVideo') as HTMLVideoElement,
+      $('liveOverlay') as HTMLCanvasElement,
+      mode,
+      (st: Status, changed: boolean) => {
+        if (changed) {
+          updatePhases(st.phase);
+          const txt = phaseText(st.phase, mode);
+          $('liveSay').textContent = txt;
+          if (txt) say(txt, true);
+          $('liveSkip').hidden = st.phase !== 'hairline';
+        }
+        $('liveHint').textContent = st.hint + (st.phase === 'turn' && st.speed > 55 && mode !== 'schnell' ? ' – etwas langsamer!' : '');
+        if (st.phase === 'turn' && st.speed > 70 && mode !== 'schnell') say('Langsamer drehen');
+        $('liveProg').style.width = Math.round(st.progress * 100) + '%';
+        const sess = live?.session;
+        const enough = st.phase === 'top' || st.phase === 'done' || (st.phase === 'turn' && (mode === 'schnell' ? (sess?.quickBins.size ?? 0) >= 6 : st.coverage >= 0.45));
+        ($('liveDone') as HTMLButtonElement).disabled = !enough;
+        if (st.phase === 'done' && !doneT) doneT = window.setTimeout(() => live && $('liveDone').click(), 500);
+      },
+      (t) => ($('liveHint').textContent = t),
+    );
   } catch (e) {
     const err = e as Error;
     fail(
       err.name === 'NotAllowedError' || err.name === 'SecurityError' || err.name === 'NotFoundError' || !navigator.mediaDevices
-        ? 'Die Kamera ist hier nicht verfügbar oder wurde nicht erlaubt. Nutze stattdessen „Video hochladen“ oder „Fotos“ – dort kannst du direkt die Kamera deines Handys verwenden.'
+        ? 'Die Kamera ist hier nicht verfügbar oder wurde nicht erlaubt. Nutze stattdessen „360°-Video hochladen“ – dort kannst du direkt die Kamera deines Handys verwenden.'
         : 'Kamera-Fehler: ' + err.message,
     );
   }
 }
+
+function updatePhases(ph: Phase) {
+  const idx = ph === 'done' ? 4 : PHASES.indexOf(ph);
+  $('livePhases')
+    .querySelectorAll<HTMLElement>('li')
+    .forEach((li, i) => {
+      li.classList.toggle('ok', i < idx);
+      li.classList.toggle('now', i === idx);
+      li.classList.toggle('skip', skipped && li.dataset.ph === 'hairline');
+    });
+}
+
+/** 360°-Video: Bild für Bild durch dieselbe Scan-Logik schicken */
+async function runVideo360(f: File) {
+  work('Erkennung lädt …', 0);
+  await getLandmarker((x) => work(`Gesichtserkennung lädt … ${Math.round(x * 100)} %`, x * 0.05));
+  await getSegmenter((x) => work(`Haar-Erkennung lädt … ${Math.round(x * 100)} %`, 0.05 + x * 0.05));
+  const url = URL.createObjectURL(f);
+  const v = document.createElement('video');
+  v.muted = true;
+  v.playsInline = true;
+  v.preload = 'auto';
+  v.src = url;
+  await new Promise<void>((res, rej) => {
+    v.onloadeddata = () => res();
+    v.onerror = () => rej(new Error('Das Video kann in diesem Browser nicht gelesen werden (Format?). Versuche MP4/MOV.'));
+  });
+  const dur = isFinite(v.duration) ? v.duration : 20;
+  if (dur > 90) throw new Error('Das Video ist zu lang. Bitte höchstens 60 Sekunden.');
+  const sc = Math.min(1, 960 / Math.max(v.videoWidth, v.videoHeight));
+  const c = document.createElement('canvas');
+  c.width = Math.round(v.videoWidth * sc);
+  c.height = Math.round(v.videoHeight * sc);
+  const g = c.getContext('2d')!;
+  const sess = new ScanSession('auto');
+  const fps = dur > 30 ? 6 : 10;
+  const n = Math.floor(dur * fps);
+  for (let i = 0; i < n; i++) {
+    const t = i / fps;
+    await new Promise<void>((res) => {
+      const done = () => {
+        v.removeEventListener('seeked', done);
+        res();
+      };
+      v.addEventListener('seeked', done);
+      v.currentTime = Math.min(dur - 0.01, t);
+    });
+    g.drawImage(v, 0, 0, c.width, c.height);
+    const st = await sess.process(c, c.width, c.height, t * 1000);
+    if (i % 3 === 0) work(`Video wird ausgewertet … ${Math.round((i / n) * 100)} % · ${Math.round(st.coverage * 100)} % rundum erfasst`, 0.1 + (i / n) * 0.6);
+  }
+  URL.revokeObjectURL(url);
+  const cap = sess.result();
+  if (!cap.keys.some((k) => k.pix)) throw new Error('Im Video wurde kein Gesicht gefunden. Am Anfang 2 Sekunden gerade in die Kamera schauen, gutes Licht.');
+  await finishCapture(cap);
+}
+
 
 /* ------------------------------------------------------------------ Hilfen */
 
@@ -493,7 +683,7 @@ function renderAll() {
   renderStyles();
   renderControls();
   renderAnalysis();
-  const st = STYLES.find((s) => s.id === S.styleId);
+  const st = styleById(S.styleId);
   $('styleName').textContent = st?.name ?? 'Eigene Frisur';
 }
 
@@ -527,7 +717,17 @@ document.addEventListener('click', async (e) => {
     return;
   }
   const st = t.closest<HTMLElement>('[data-style]');
-  if (st) return applyStyle(st.dataset.style!);
+  if (st) {
+    if (S.before) setBefore(false);
+    applyStyle(st.dataset.style!);
+    if (st.closest('#analysis')) toast('Deine erkannte Frisur ist jetzt der Ausgangspunkt.');
+    return;
+  }
+  if (t.id === 'btnShowScan') {
+    setBefore(true);
+    viewer.setView('three');
+    return;
+  }
   const col = t.closest<HTMLElement>('[data-color]');
   if (col) {
     pushUndo();
@@ -609,18 +809,31 @@ $('analysis').addEventListener('click', async (e) => {
 $('btnScan').addEventListener('click', openScan);
 $('btnDemo').addEventListener('click', () => ($('welcome').hidden = true));
 $('scanClose').addEventListener('click', closeScan);
-$('optLive').addEventListener('click', runLive);
+$('optRundum').addEventListener('click', () => runLive('rundum'));
+$('optSchnell').addEventListener('click', () => runLive('schnell'));
 $('liveCancel').addEventListener('click', () => {
   live?.stop();
   live = null;
+  speechSynthesis?.cancel();
   dlgShow('scanChoose');
+});
+$('liveVoice').addEventListener('click', (e) => {
+  const el = e.currentTarget as HTMLElement;
+  const on = el.getAttribute('aria-pressed') !== 'true';
+  el.setAttribute('aria-pressed', String(on));
+  el.textContent = on ? '🔊 Ansagen' : '🔇 Ansagen';
+  setVoice(on);
+});
+$('liveSkip').addEventListener('click', () => {
+  skipped = true;
+  live?.session.skipHairline();
 });
 $('liveDone').addEventListener('click', () => {
   if (!live) return;
-  const frames = live.collector.frames();
+  const cap = live.session.result();
   live.stop();
   live = null;
-  finishFrames(frames);
+  finishCapture(cap);
 });
 $('errBack').addEventListener('click', () => dlgShow('scanChoose'));
 $('inVideo').addEventListener('change', async (e) => {
@@ -628,11 +841,9 @@ $('inVideo').addEventListener('change', async (e) => {
   (e.target as HTMLInputElement).value = '';
   if (!f) return;
   try {
-    work('Gesichtserkennung lädt …', 0);
-    await getLandmarker((x) => work(`Gesichtserkennung lädt … ${Math.round(x * 100)} %`, x * 0.1));
-    const frames = await framesFromVideo(f, (t, x) => work(t, 0.1 + x * 0.8));
-    await finishFrames(frames);
+    await runVideo360(f);
   } catch (err) {
+    console.error(err);
     fail((err as Error).message);
   }
 });
@@ -681,7 +892,7 @@ $('btnUndo').addEventListener('click', () => {
 });
 $('btnReset').addEventListener('click', () => applyStyle(S.styleId));
 $('btnFav').addEventListener('click', async () => {
-  const st = STYLES.find((s) => s.id === S.styleId);
+  const st = styleById(S.styleId);
   const f: Favorite = {
     id: String(Date.now()),
     name: (st?.name ?? 'Eigene Frisur') + (S.undo.length ? ' (angepasst)' : ''),

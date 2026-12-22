@@ -1,5 +1,7 @@
 import type { HairParams } from './hair/hair';
-import { poseOf, Scan, View } from './scan/reconstruct';
+import { poseOf, Scan, ScanInfo, View } from './scan/reconstruct';
+import type { Skull } from './head/head';
+import type { V3 } from './math';
 
 /* IndexedDB: bleibt nur auf diesem Gerät, wird nirgendwo hochgeladen. Fehler werden still ignoriert. */
 
@@ -45,6 +47,9 @@ interface StoredScan {
   views: { blob: Blob; pix: number[]; label: string }[];
   frames: number;
   createdAt: number;
+  hull?: { c: number[]; r: number[]; hairP: number[]; seen: number[]; tex: Blob };
+  skull?: Skull;
+  info?: ScanInfo;
 }
 
 const toBlob = (c: HTMLCanvasElement) => new Promise<Blob>((res) => c.toBlob((b) => res(b!), 'image/jpeg', 0.92));
@@ -55,7 +60,13 @@ export async function saveScan(scan: Scan) {
     views: await Promise.all(scan.views.map(async (v) => ({ blob: await toBlob(v.canvas), pix: Array.from(v.pix), label: v.label }))),
     frames: scan.frames,
     createdAt: scan.createdAt,
+    skull: scan.skull,
+    info: scan.info,
   };
+  if (scan.hull) {
+    const h = scan.hull;
+    s.hull = { c: [...h.c], r: Array.from(h.r), hairP: Array.from(h.hairP), seen: Array.from(h.seen), tex: await new Promise<Blob>((res) => h.tex.toBlob((b) => res(b!), 'image/png')) };
+  }
   await tx('kv', 'readwrite', (st) => st.put(s, 'scan'));
 }
 
@@ -77,7 +88,25 @@ export async function loadScan(): Promise<Scan | null> {
     const pix = new Float32Array(v.pix);
     views.push({ canvas: c, pix, ...poseOf(pix), label: v.label });
   }
-  return { pts: new Float32Array(s.pts), views, frames: s.frames, createdAt: s.createdAt };
+  const scan: Scan = { pts: new Float32Array(s.pts), views, frames: s.frames, createdAt: s.createdAt, skull: s.skull, info: s.info };
+  if (s.hull) {
+    const img = await blobImage(s.hull.tex);
+    const tex = document.createElement('canvas');
+    tex.width = img.naturalWidth;
+    tex.height = img.naturalHeight;
+    tex.getContext('2d')!.drawImage(img, 0, 0);
+    scan.hull = { c: s.hull.c as V3, r: new Float32Array(s.hull.r), hairP: new Float32Array(s.hull.hairP), seen: new Float32Array(s.hull.seen), tex };
+  }
+  return scan;
+}
+
+function blobImage(b: Blob): Promise<HTMLImageElement> {
+  return new Promise((res, rej) => {
+    const i = new Image();
+    i.onload = () => res(i);
+    i.onerror = rej;
+    i.src = URL.createObjectURL(b);
+  });
 }
 
 export const deleteScan = () => tx('kv', 'readwrite', (st) => st.delete('scan'));

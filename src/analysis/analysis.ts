@@ -275,6 +275,23 @@ export function analyze(hm: HeadModel, scan: Scan | null): Analysis {
       conf = tx.conf;
     }
   }
+  // Rundum-Scan: Haaransatz wurde mit hochgestrichenen Haaren direkt gemessen
+  const inf = scan?.info;
+  if (inf) {
+    const up = inf.hairUp && isFinite(inf.hairUp.fh) ? inf.hairUp : null;
+    const nat = inf.hairNat && isFinite(inf.hairNat.fh) ? inf.hairNat : null;
+    if (up) {
+      hl.centerY = hm.browY + clamp(up.fh * inf.scale, 3, 11);
+      hl.recession = clamp(up.rec * inf.scale, 0, 4.5);
+      found = true;
+      note = up.bald ? 'Sehr hoher Haaransatz bzw. wenig Haar am Oberkopf gemessen.' : 'Haaransatz gemessen (Haare aus der Stirn gestrichen).';
+    } else if (nat && nat.fh > 3.8) {
+      hl.centerY = hm.browY + clamp(nat.fh * inf.scale, 3, 11);
+      hl.recession = clamp(nat.rec * inf.scale, 0, 4.5);
+      found = true;
+      note = 'Haaransatz aus der Frontaufnahme gemessen.';
+    }
+  }
   const fs = faceShape(hm.pts, hl.centerY);
   fs.measures.foreheadHeight = hl.centerY - hm.browY;
   const r = hl.recession;

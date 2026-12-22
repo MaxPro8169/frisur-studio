@@ -1,5 +1,8 @@
 import { CANON_F, CANON_V } from '../data/canonical';
 import { clamp, cross, getP, norm, procrustes, Similarity, sub, V3 } from '../math';
+import type { HullData } from './hull';
+import type { Skull } from '../head/head';
+import type { HairlineMeasure } from './turntable';
 
 export const NV = 468;
 
@@ -35,6 +38,20 @@ export interface Scan {
   views: View[];
   frames: number;
   createdAt: number;
+  /** 3D-Hülle aus dem Rundum-Scan (Kopf mit Haaren) */
+  hull?: HullData;
+  /** an die Hülle angepasster Schädel */
+  skull?: Skull;
+  info?: ScanInfo;
+}
+
+export interface ScanInfo {
+  mode: string;
+  scale: number; // echte cm je kanonischem cm
+  closed: boolean;
+  hairUp: HairlineMeasure | null;
+  hairNat: HairlineMeasure | null;
+  keyCount: number;
 }
 
 export function vertexNormals(pts: ArrayLike<number>): Float32Array {

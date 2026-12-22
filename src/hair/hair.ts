@@ -36,6 +36,8 @@ export interface Hairline {
   recession: number; // cm Geheimratsecken (Schläfen höher als Mitte)
   sideburnY: number; // unteres Ende Koteletten
   napeY: number; // Nacken-Haaransatz
+  /** gemessene Haargrenze (y) je Azimut 0°, 10°, …, 180° aus dem 3D-Scan (NaN = unbekannt) */
+  profile?: number[];
 }
 
 export const defaultHairline = (hm: HeadModel): Hairline => ({
@@ -65,6 +67,19 @@ function azimuth(ctx: Ctx, p: V3) {
 
 /** untere Haargrenze (y) abhängig vom Winkel A (0 = vorne, 180 = hinten) */
 export function boundaryY(hl: Hairline, A: number) {
+  const base = boundaryModel(hl, A);
+  const pr = hl.profile;
+  if (!pr || A < 50) return base;
+  const f = Math.min(17.999, A / 10), i = Math.floor(f), t = f - i;
+  const a = pr[i], b = pr[i + 1];
+  const m = isFinite(a) && isFinite(b) ? lerp(a, b, t) : isFinite(a) ? a : isFinite(b) ? b : NaN;
+  if (!isFinite(m)) return base;
+  // Messung nur in plausiblen Grenzen übernehmen, vorne weich einblenden
+  const v = clamp(m, base - 2.5, base + 2.5);
+  return lerp(base, v, smooth(50, 72, A));
+}
+
+function boundaryModel(hl: Hairline, A: number) {
   const C = hl.centerY, r = hl.recession, SB = hl.sideburnY, N = hl.napeY;
   const k: [number, number][] = [
     [0, C],

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Frisur Studio 3D</title>
-<meta name="claude:search" content="3D-Frisurenstudio: Kopf per Kamera, Video oder Fotos scannen und als 3D-Modell rundum ansehen. Über 30 Herrenfrisuren wie Taper Fade, French Crop, Quiff, Curtains, Mullet oder Locken anprobieren, Längen, Fade, Scheitel, Struktur und Farbe einstellen. Gesichtsform-Analyse mit Empfehlungen und Friseur-Karte mit Aufsatzgrößen. Ähnlich einem virtuellen Barber-Spiegel.">
+<meta name="claude:search" content="3D-Frisurenstudio: Kopf rundum per Kamera (Drehstuhl) oder 360°-Video scannen, aktuelle Frisur und Haaransatz erkennen und als 3D-Modell rundum ansehen. Über 30 Herrenfrisuren wie Taper Fade, French Crop, Quiff, Curtains, Mullet oder Locken anprobieren, Längen, Fade, Scheitel, Struktur und Farbe einstellen. Gesichtsform-Analyse mit Empfehlungen und Friseur-Karte mit Aufsatzgrößen. Ähnlich einem virtuellen Barber-Spiegel.">
 <meta name="theme-color" content="#d7263d">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
@@ -44,7 +44,7 @@
     </nav>
     <div id="welcome" class="welcome">
       <h1>Dein Kopf in 3D.<br>Jede Frisur zum Anprobieren.</h1>
-      <p class="lead">Scanne deinen Kopf mit der Kamera, einem kurzen Video oder Fotos. Die App erkennt Gesichtsform, Haaransatz, Haarfarbe und Haarstruktur und schlägt passende Schnitte vor.</p>
+      <p class="lead">Scanne deinen kompletten Kopf rundum – auf dem Drehstuhl vor der Kamera oder per 360°-Video. Die App erkennt deine jetzige Frisur, Haaransatz, Kopfgröße, Gesichtsform, Farbe und Struktur. Danach wechselst du per Fingertipp zu jeder anderen Frisur.</p>
       <div class="row">
         <button class="btn primary big" data-open-scan>Jetzt scannen</button>
         <button class="btn ghost big" id="btnDemo">Demo ansehen</button>
@@ -110,15 +110,16 @@
     <div id="scanChoose">
       <h2 id="scanTitle">Kopf scannen</h2>
       <ul class="tips">
-        <li>Helles, gleichmäßiges Licht von vorne, kein Gegenlicht</li>
-        <li>Haare aus der Stirn streichen, damit der Haaransatz erkannt wird</li>
-        <li>Brille ab, neutraler Gesichtsausdruck, Mund zu</li>
+        <li>Helles, gleichmäßiges Licht, kein Gegenlicht. Brille ab, Mund zu.</li>
+        <li>Handy fest hinstellen (z.&nbsp;B. ans Regal lehnen), Kamera auf Kopfhöhe, ca. 60&nbsp;cm Abstand.</li>
+        <li>Die App sagt dir per Sprache, was zu tun ist – Ton an.</li>
       </ul>
       <div class="scan-opts">
-        <button class="opt" id="optLive"><b>Live mit Kamera</b><span>Kopf langsam drehen, die App nimmt automatisch die besten Bilder auf.</span></button>
-        <label class="opt"><b>Video hochladen</b><span>5–10 Sekunden: geradeaus, langsam nach links, nach rechts, kurz nach unten.</span>
-          <input type="file" id="inVideo" accept="video/*" capture="user" hidden></label>
-        <div class="opt photos"><b>Fotos</b><span>Mindestens ein Foto von vorne. Seitenfotos (ca. 30°) machen den Scan genauer.</span>
+        <button class="opt rec" id="optRundum"><b>Rundum-Scan <em>empfohlen</em></b><span>Auf einem Drehstuhl einmal langsam im Kreis drehen. Erfasst den kompletten Kopf mit Hinterkopf und deiner jetzigen Frisur.</span></button>
+        <button class="opt" id="optSchnell"><b>Schnell-Scan</b><span>Ohne Drehstuhl: Kopf nur nach links und rechts drehen. Hinterkopf wird geschätzt.</span></button>
+        <label class="opt"><b>360°-Video hochladen</b><span>Jemand filmt dich einmal rundherum (oder du drehst dich vor der Kamera): erst 2&nbsp;s geradeaus, dann einmal komplett im Kreis.</span>
+          <input type="file" id="inVideo" accept="video/*" hidden></label>
+        <details class="opt photos"><summary><b>Fotos (einfach)</b><span>Nur Gesicht, ohne Rundum-Erfassung.</span></summary>
           <div class="slots">
             <label class="slot" data-slot="0">Vorne<input type="file" accept="image/*" capture="user" hidden></label>
             <label class="slot" data-slot="1">Nach links gedreht<input type="file" accept="image/*" capture="user" hidden></label>
@@ -129,7 +130,7 @@
             <label class="btn">Mehrere Fotos wählen<input type="file" id="inPhotos" accept="image/*" multiple hidden></label>
             <button class="btn primary" id="btnPhotosGo" disabled>Fotos auswerten</button>
           </div>
-        </div>
+        </details>
       </div>
       <p class="fine">Die Berechnung läuft komplett auf deinem Gerät.</p>
     </div>
@@ -137,11 +138,20 @@
       <div class="live">
         <video id="liveVideo" playsinline muted></video>
         <canvas id="liveOverlay"></canvas>
+        <div class="live-say" id="liveSay"></div>
         <div class="live-hint" id="liveHint">Kamera wird gestartet …</div>
+        <div class="live-prog"><i id="liveProg"></i></div>
       </div>
-      <ol class="steps" id="liveSteps"></ol>
+      <ol class="phases" id="livePhases">
+        <li data-ph="front">Gerade schauen</li>
+        <li data-ph="hairline">Haaransatz zeigen</li>
+        <li data-ph="turn">Rundum drehen</li>
+        <li data-ph="top">Oberkopf</li>
+      </ol>
       <div class="row">
         <button class="btn" id="liveCancel">Abbrechen</button>
+        <button class="btn" id="liveVoice" aria-pressed="true">🔊 Ansagen</button>
+        <button class="btn" id="liveSkip" hidden>Überspringen</button>
         <button class="btn primary" id="liveDone" disabled>Fertig</button>
       </div>
     </div>
