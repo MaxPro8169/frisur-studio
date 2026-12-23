@@ -1,17 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="112" fill="#16181d"/>
-  <defs><clipPath id="p"><rect x="214" y="70" width="84" height="372" rx="42"/></clipPath></defs>
-  <g clip-path="url(#p)">
-    <rect x="200" y="40" width="112" height="440" fill="#fff"/>
-    <g transform="rotate(-38 256 256)">
-      <rect x="0" y="0" width="560" height="34" fill="#d7263d" transform="translate(-30 60)"/>
-      <rect x="0" y="0" width="560" height="34" fill="#1f4e79" transform="translate(-30 128)"/>
-      <rect x="0" y="0" width="560" height="34" fill="#d7263d" transform="translate(-30 196)"/>
-      <rect x="0" y="0" width="560" height="34" fill="#1f4e79" transform="translate(-30 264)"/>
-      <rect x="0" y="0" width="560" height="34" fill="#d7263d" transform="translate(-30 332)"/>
-      <rect x="0" y="0" width="560" height="34" fill="#1f4e79" transform="translate(-30 400)"/>
-    </g>
-  </g>
-  <rect x="196" y="50" width="120" height="30" rx="15" fill="#e3e5ea"/>
-  <rect x="196" y="432" width="120" height="30" rx="15" fill="#e3e5ea"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><defs><clipPath id="p"><rect x="178" y="112" width="156" height="288" rx="14"/></clipPath></defs><rect width="512" height="512" fill="#f3f5f6"/><g clip-path="url(#p)"><rect x="178" y="112" width="156" height="288" fill="#fff"/><g stroke-width="38" fill="none"><path d="M150 190 362 70M150 334 362 214M150 478 362 358" stroke="#d02f3e"/><path d="M150 262 362 142M150 406 362 286" stroke="#1d3fa6"/></g></g><path d="M158 106h196M158 406h196M256 62v44M256 406v44" stroke="#15191c" stroke-width="34" stroke-linecap="round"/></svg>

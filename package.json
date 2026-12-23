@@ -1,27 +1,24 @@
 {
   "name": "frisur-studio",
-  "version": "1.0.0",
-  "description": "3D-Frisurenstudio: Kopf scannen, Frisuren anprobieren, Empfehlungen nach Gesichtsform",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Frisuren am eigenen Kopf ausprobieren: Rundum-Scan mit echten Fotos",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "check": "tsc",
-    "test": "tsx tests/math.test.ts"
+    "test": "tsx --test tests/*.test.ts"
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
   "dependencies": {
-    "@mediapipe/tasks-vision": "^0.10.21",
-    "three": "^0.187.0"
+    "@fontsource-variable/sofia-sans": "^5.3.1",
+    "@fontsource-variable/sofia-sans-extra-condensed": "^5.3.1",
+    "@mediapipe/tasks-vision": "^0.10.21"
   },
   "devDependencies": {
-    "@types/three": "^0.187.0",
+    "@types/node": "^26.6.12",
     "tsx": "^4.23.16",
-    "typescript": "^5.7.3",
-    "vite": "^8.4.4"
-  },
-  "private": true,
-  "type": "module"
+    "typescript": "^7.1.2",
+    "vite": "^8.4.5"
+  }
 }
