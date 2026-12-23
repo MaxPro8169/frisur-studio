@@ -175,7 +175,7 @@ export function judge(s: Style, f: FaceFacts, h: HairFacts): Verdict {
   else if (k === 1) pro.push(`Harmoniert mit deinem ${sh} Gesicht`);
   else if (k < 0) con.push(f.shape === 'länglich' ? 'Lässt dein längliches Gesicht noch länger wirken' : f.shape === 'rund' ? 'Lässt dein rundes Gesicht breiter wirken' : `Betont bei einem ${sh} Gesicht die falschen Stellen`);
   // Proportion mit Frisur: Höhe streckt, Fülle seitlich und Pony verkürzen. Als ausgewogen gilt hier etwa 1,36
-  const up = s.p.vol * (0.45 + 0.55 * s.p.quiff), wide = s.p.volSide * 0.8 + (s.p.side > 5 ? 0.7 : s.p.side < 1 || s.p.fade !== 'none' ? -0.25 : 0);
+  const up = s.p.vol * (0.45 + 0.55 * s.p.quiff), wide = s.p.volSide * 0.8 + (s.p.side > 5 ? 0.7 : s.p.side < 1 || (s.p.fade !== 'none' && !s.p.fade.startsWith('taper')) ? -0.25 : 0);
   const plain = f.length / f.cheek, ratio = (f.length * (s.brow === -1 ? 0.92 : 1) + up) / (f.cheek + wide), off = Math.abs(ratio - 1.36), gain = Math.abs(plain - 1.36) - off;
   v += clamp(14 - off * 95, -12, 14);
   if (gain > 0.05) pro.push(ratio > plain ? 'Streckt dein Gesicht auf ausgewogene Proportionen' : 'Nimmt deinem Gesicht optisch Länge');

@@ -14,7 +14,7 @@ import { Frame, HW } from './photo/frame';
 import { headOf, Scan } from './scan/build';
 import { loadDemo } from './scan/demo';
 import { dropScan, loadScan, loadThumb, prefs, saveScan, saveThumb } from './store';
-import { openCard } from './ui/card';
+import { FADE, openCard } from './ui/card';
 import { comb, gestures } from './ui/comb';
 import { $, h } from './ui/dom';
 import { adjustPanel, colorPanel, factsPanel, Filter, lineShot, Paint, Row, stylesPanel, Tune } from './ui/panels';
@@ -43,6 +43,7 @@ async function start() {
   let tab: Tab = 'styles', mode: Mode = 'after', cut = 0.5;
   let filter = prefs.get<Filter>('filter', 'Alle'), favs = prefs.get<string[]>('favs', []);
   let cur = prefs.get('style', 'curtains-taper'), P!: HairParams, changed = false;
+  let booted = false;
   let tune: Tune = prefs.get('tune', { line: 0, density: 1 });
   const paint: Paint = prefs.get('paint', { id: 'own', custom: '#5b2f73', gloss: 1 });
 
@@ -56,7 +57,7 @@ async function start() {
   /** jetzige Frisur als verstellbarer Schnitt */
   const ownCut = (): HairParams => {
     const a = hair, long = a.long > 2, short = a.side < 1.6 && a.top > a.side * 1.7;
-    return { front: a.front, top: a.top, crown: Math.min(a.top, long ? a.back : (a.top + a.back) / 2 + 1), side: a.side, back: a.back, fade: !long && short ? 'taper' : 'none', skin: 0.3, cut: 0, part: long ? 'center' : 'none', flow: a.fringe ? 0.9 : long ? 0.2 : -0.35, sweep: a.fringe ? 0.2 : 0, lift: 0.45, quiff: 0, vol: clamp(a.top * 0.28, 0.3, 2), volSide: long ? 1 : 0.3, curl: a.curl, lock: 0.8, clump: 0.5, messy: 0.35, hold: 0.35, sideFlow: -0.2 };
+    return { front: a.front, top: a.top, crown: Math.min(a.top, long ? a.back : (a.top + a.back) / 2 + 1), side: a.side, back: a.back, fade: !long && short ? 'taper-low' : 'none', skin: 0.3, fadeUp: 0, fadeLen: 1, cut: 0, part: long ? 'center' : 'none', flow: a.fringe ? 0.9 : long ? 0.2 : -0.35, sweep: a.fringe ? 0.2 : 0, lift: 0.45, quiff: 0, vol: clamp(a.top * 0.28, 0.3, 2), volSide: long ? 1 : 0.3, curl: a.curl, lock: 0.8, clump: 0.5, messy: 0.35, hold: 0.35, sideFlow: -0.2 };
   };
   const shifted = (l: Hairline): Hairline => { const d = tune.line * 5.5, f = (v: number, i: number) => v + (i < 7 ? d * (1 - Math.max(0, i - 3) / 4) : 0); return { l: l.l.map(f), r: l.r.map(f) }; };
 
@@ -64,7 +65,7 @@ async function start() {
     const c = COLORS.find((q) => q.id === paint.id), own = scan.demo ? hex('#3c2c22') : hair.color;
     const color = paint.id === 'custom' ? hex(paint.custom) : c ? hex(c.c) : own;
     const tip = c?.tip ? hex(c.tip) : (color.map((v) => Math.min(1, v * 1.7 + 0.004)) as V3);
-    return { color, tip, tipMix: c?.tipMix ?? 0.14, streak: c?.streak ?? 0, gloss: paint.gloss, lock: 0.5 };
+    return { color, tip, tipMix: c?.tipMix ?? 0.14, streak: c?.streak ?? 0, gloss: paint.gloss, lock: 0.5, own: paint.id === 'own' && !scan.demo };
   };
   /** Farbtöne an die Belichtung der eigenen Fotos anpassen */
   let gain = 1;
@@ -117,8 +118,14 @@ async function start() {
 
   // ---------- Beschriftung ----------
   const nameOf = (id: string) => (id === 'own' ? 'Deine jetzige Frisur' : styleBy(id)?.name ?? '');
+  /** Bei reinen Fade- und Buzz-Schnitten heißt die Frisur nach dem, was eingestellt ist */
+  const title = () => {
+    if (changed && cur.startsWith('f-') && P.fade !== 'none') return FADE[P.fade] + (P.fade === styleBy(cur)!.p.fade ? ' (angepasst)' : '');
+    if (changed && styleBy(cur)?.tag === 'buzz' && P.top === P.side) return `Buzz Cut ${String(Math.round(P.top * 100) / 10).replace('.', ',')} mm${P.fade === 'none' ? '' : ` mit ${FADE[P.fade]}`}`;
+    return nameOf(cur) + (changed ? ' (angepasst)' : '');
+  };
   const caption = () => {
-    $('sName').textContent = nameOf(cur) + (changed ? ' (angepasst)' : '');
+    $('sName').textContent = title();
     const v = verdicts.get(cur), why = $('sWhy');
     why.replaceChildren();
     if (cur === 'own') why.textContent = changed ? 'Neu gezeichnet nach deinen Einstellungen.' : `Dein echtes Foto. ${hair.text}.`;
@@ -134,9 +141,12 @@ async function start() {
     document.querySelectorAll('.st').forEach((b) => b.setAttribute('aria-pressed', String((b as HTMLElement).dataset.id === id)));
     if (mode === 'before' && id !== 'own') mode = 'after';
     applySplit(); caption(); regrow(QUALITY);
+    showSide(styleBy(id)?.view);
   };
+  /** Einen Fade sieht man nur von der Seite: Kopf mitdrehen, wenn gerade die Front zu sehen ist */
+  const showSide = (v = 0) => { if (booted && v > 60 && Math.abs(viewer.angle) < 38) viewer.turnTo(v); };
   $('fav').onclick = () => { favs = favs.includes(cur) ? favs.filter((f) => f !== cur) : [...favs, cur]; prefs.set('favs', favs); caption(); if (tab === 'styles' && filter === 'Gemerkt') render(); };
-  $('card').onclick = () => void openCard({ viewer, name: nameOf(cur) + (changed ? ' (angepasst)' : ''), ask: cur === 'own' ? 'Meine jetzige Frisur als Ausgangspunkt.' : styleBy(cur)!.ask, p: P, real: real(), changed, split: real() ? 1.01 : 0 });
+  $('card').onclick = () => void openCard({ viewer, name: title(), ask: cur === 'own' ? 'Meine jetzige Frisur als Ausgangspunkt.' : styleBy(cur)!.ask, p: P, real: real(), changed, split: real() ? 1.01 : 0 });
 
   // ---------- Vorschaubilder auf dem eigenen Kopf ----------
   let queue: { id: string; el: HTMLElement }[] = [], painting = false, tStage: Stage | null = null, tGrow: Grower | null = null, run = 0;
@@ -152,7 +162,7 @@ async function start() {
       let url = thumbs.get(id);
       if (!url) {
         try {
-          const f = viewer.nearest(20), key = `${scan.id}:${id}`;
+          const f = viewer.nearest(styleBy(id)?.view ?? 20), key = `${scan.id}:3:${id}`;
           let b = scan.demo ? null : await loadThumb(key);
           if (!b) {
             let c: HTMLCanvasElement;
@@ -166,7 +176,7 @@ async function start() {
               if (me !== run) break;
               tStage.setHair(g);
               await tStage.load(f);
-              tStage.draw(f, scan.light, { ...look(), color: scan.demo ? hex('#3c2c22') : hair.color, tipMix: 0.14, streak: 0, gloss: 1 }, { passes: 8, exposure: gain });
+              tStage.draw(f, scan.light, { ...look(), color: scan.demo ? hex('#3c2c22') : hair.color, tipMix: 0.14, streak: 0, gloss: 1, own: !scan.demo }, { passes: 8, exposure: gain });
               c = crop(tStage.canvas);
             }
             b = await new Promise<Blob | null>((r) => c.toBlob(r, 'image/jpeg', 0.86));
@@ -190,12 +200,14 @@ async function start() {
     const p = $('panel');
     seen.disconnect(); queue = [];
     if (tab === 'styles') {
-      const rows: Row[] = STYLES.map((s) => ({ id: s.id, name: s.name, v: verdicts.get(s.id)!, thumb: thumbs.get(s.id) ?? null, group: s.group }));
-      rows.sort((a, b) => b.v!.score - a.v!.score);
+      const rows: Row[] = STYLES.map((s) => ({ id: s.id, name: s.name, v: verdicts.get(s.id)!, thumb: thumbs.get(s.id) ?? null, group: s.group, tag: s.p.fade !== 'none' ? 'fade' : undefined, tag2: s.tag }));
+      const pure = (r: Row) => (filter === 'Fades' && r.id.startsWith('f-')) || (filter === 'Buzz Cut') ? 1 : 0;
+      // reine Fades und Buzz-Längen der Reihe nach, alles andere nach Eignung
+      rows.sort((a, b) => pure(b) - pure(a) || (pure(a) ? 0 : b.v!.score - a.v!.score));
       if (!scan.demo) rows.unshift({ id: 'own', name: 'Jetzige Frisur', v: null, thumb: thumbs.get('own') ?? null, group: 'own' });
       p.replaceChildren(...stylesPanel({ rows, filter, favs, cur, onFilter: (f) => { filter = f; prefs.set('filter', f); render(); }, onPick: pick, watch: (el, id) => { el.dataset.k = id; seen.observe(el); } }));
     } else if (tab === 'adjust') {
-      p.replaceChildren(...adjustPanel(P, tune, (l) => { prefs.set('tune', tune); const r = p.querySelector<HTMLButtonElement>('#reset'); if (r) r.disabled = false; if (l) live(); else { mark(); regrow(QUALITY); } }, () => { tune = { line: 0, density: 1 }; prefs.set('tune', tune); pick(cur); render(); }, changed || tune.line !== 0 || tune.density !== 1));
+      p.replaceChildren(...adjustPanel(P, tune, (l) => { prefs.set('tune', tune); const r = p.querySelector<HTMLButtonElement>('#reset'); if (r) r.disabled = false; if (l) live(); else { mark(); regrow(QUALITY); } }, () => { tune = { line: 0, density: 1 }; prefs.set('tune', tune); pick(cur); render(); }, { buzz: styleBy(cur)?.tag === 'buzz', again: render, side: () => showSide(75) }, changed || tune.line !== 0 || tune.density !== 1));
     } else if (tab === 'color') {
       p.replaceChildren(...colorPanel(paint, scan.demo ? '#3c2c22' : css(hair.color), scan.demo ? 'Dunkelbraun' : hair.colorName, () => {
         prefs.set('paint', paint);
@@ -214,7 +226,7 @@ async function start() {
   /** Helligkeit der gezeichneten Haare auf die echten Haare im Foto abgleichen */
   const calibrate = async (): Promise<number> => {
     const f = viewer.nearest(25), k = { ...look(), color: scan.demo ? hex('#3c2c22') : hair.color, tipMix: 0.14, streak: 0, gloss: 1 }, lum = (c: V3) => c[0] * 0.25 + c[1] * 0.65 + c[2] * 0.1;
-    viewer.stage.setHair(await grower.grow({ R: head.R, line: line.line, p: { ...STYLES[2].p, front: 4, top: 4, crown: 4, side: 2.5, back: 2.5, fade: 'none', quiff: 0 }, density: 1, quality: 0.3 }));
+    viewer.stage.setHair(await grower.grow({ R: head.R, line: line.line, p: { ...styleBy('crew')!.p, front: 4, top: 4, crown: 4, side: 2.5, back: 2.5, fade: 'none', quiff: 0 }, density: 1, quality: 0.3 }));
     await viewer.stage.load(f);
     viewer.stage.draw(f, scan.light, k, { passes: 6 });
     const m = viewer.stage.measure(scan.demo || hair.bald ? undefined : (x, y) => f.hair[y * HW + x] > 225).mean;
@@ -271,5 +283,6 @@ async function start() {
   if (import.meta.env.DEV || location.search.includes('test')) Object.assign(window, { fs: { use, viewer, tp, get state() { return { scan, head, line, face, hair, verdicts, P, cur }; } } });
 
   await use((await loadScan()) ?? (await loadDemo(tp)));
+  booted = true;
 }
 start().catch((e) => { console.error(e); busy('Die App konnte nicht geladen werden. Prüfe deine Internetverbindung und lade die Seite neu.'); });

@@ -3,7 +3,7 @@ import { Head } from '../core/head';
 import type { V3 } from '../core/math';
 import type { Pic } from '../core/pic';
 import { FH, Frame, FW, HH, HW, Light } from '../photo/frame';
-import { G, Hair } from './grow';
+import { G, Hair, RH, RW } from './grow';
 
 export interface Look {
   /** lineare Grundfarbe */
@@ -17,6 +17,8 @@ export interface Look {
   gloss: number;
   /** Tiefe zwischen den Strähnen 0..1 */
   lock?: number;
+  /** Farbe stammt aus den eigenen Fotos (schon im richtigen Licht) */
+  own?: boolean;
 }
 
 const MARCH = `
@@ -87,16 +89,20 @@ precision highp float;
 layout(location=0) in vec3 aP; layout(location=1) in vec3 aN;
 ${CAM}
 uniform float uIn; out vec3 vP; out vec3 vN;
-void main() { vec3 c; gl_Position = proj(aP - aN * uIn, c); vP = aP; vN = aN; }`;
+// Beim Verdecken: der Halsansatz der Vorlage ist breiter als die Haarschicht und würde Nackenhaar abschneiden
+void main() { vec3 c; gl_Position = proj(aP - aN * (uIn + (uIn > 0. ? 2.4 * smoothstep(-9., -13., aP.y) * max(smoothstep(3., 0., aP.z), smoothstep(-12.5, -14., aP.y)) : 0.)), c); vP = aP; vN = aN; }`;
 const HEAD_F = `#version 300 es
 precision highp float; precision highp sampler3D;
-in vec3 vP; in vec3 vN; out vec4 o; uniform vec3 uL; uniform mat3 uR; uniform float uKey;
+in vec3 vP; in vec3 vN; out vec4 o; uniform vec3 uL; uniform mat3 uR; uniform float uKey; uniform sampler2D uRoot;
 ${MARCH}
 void main() {
   vec3 n = normalize(vN), L = uL * uR;
   float tau = march(vP + n * .15, normalize(L + n * .4), .3), ao = march(vP + n * .1, n, .25);
   float s = mix(1., exp(-tau * .75), .2 + .5 * uKey) * (.56 + .44 * exp(-ao * .5));
-  o = vec4(s, s, s, 1.);
+  // Stoppelschatten der Haarwurzeln, nicht auf der Ohrmuschel
+  float l = length(vP);
+  vec2 r = textureLod(uRoot, vec2(atan(vP.x, vP.z) / 6.2831853 + .5, asin(vP.y / l) / 3.14159265 + .5), 0.).rg;
+  o = vec4(s, r.r * (1. - smoothstep(.2, .6, l - r.g * 15.94)), s, 1.);
 }`;
 const QUAD_V = `#version 300 es
 in vec2 aP; out vec2 vU; void main() { vU = aP * .5 + .5; gl_Position = vec4(aP, 0., 1.); }`;
@@ -104,7 +110,7 @@ const COPY_F = `#version 300 es
 precision highp float; in vec2 vU; out vec4 o; uniform sampler2D uTex; void main() { o = texture(uTex, vU); }`;
 const FINAL_F = `#version 300 es
 precision highp float; in vec2 vU; out vec4 o;
-uniform sampler2D uAcc, uPlate, uShade; uniform float uN, uBlur, uSplit, uTime; uniform sampler2D uPhoto;
+uniform sampler2D uAcc, uPlate, uShade; uniform float uN, uBlur, uSplit, uTime; uniform sampler2D uPhoto; uniform vec3 uTint;
 vec3 lin(vec3 c) { return mix(c / 12.92, pow((c + .055) / 1.055, vec3(2.4)), step(.04045, c)); }
 vec3 srgb(vec3 c) { return mix(c * 12.92, 1.055 * pow(max(c, 1e-5), vec3(1. / 2.4)) - .055, step(.0031308, c)); }
 float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
@@ -118,6 +124,8 @@ void main() {
   float s = 0.; for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) s += texture(uShade, vU + px * vec2(i, j) * 4.).r;
   // Schatten auf Haut ist warm, nicht grau
   vec3 pl = lin(texture(uPlate, f).rgb) * pow(vec3(s / 9.), vec3(.82, 1.05, 1.14));
+  float st = (texture(uShade, vU).g * 2. + texture(uShade, vU + px * vec2(1.5, 0.)).g + texture(uShade, vU - px * vec2(1.5, 0.)).g + texture(uShade, vU + px * vec2(0., 1.5)).g + texture(uShade, vU - px * vec2(0., 1.5)).g) / 6.;
+  pl *= mix(vec3(1.), uTint, st);
   vec3 c = srgb(pl * (1. - h.a) + h.rgb);
   c += (hash(gl_FragCoord.xy) - .5) * .012 * h.a;
   o = vec4(vU.x < uSplit ? texture(uPhoto, f).rgb : c, 1.);
@@ -142,7 +150,8 @@ export class Stage {
   private headVao: WebGLVertexArrayObject | null = null; private headN = 0;
   private hairVao: WebGLVertexArrayObject | null = null; private hair: { first: Uint32Array; strands: number } | null = null;
   private bufs: { head: WebGLBuffer[]; hair: WebGLBuffer[] } = { head: [], hair: [] };
-  private grid: WebGLTexture;
+  private grid: WebGLTexture; private root: WebGLTexture;
+  private tint: V3 = [1, 1, 1];
   private tmp: { f: WebGLFramebuffer; t: WebGLTexture }; private acc: { f: WebGLFramebuffer; t: WebGLTexture }; private shade: { f: WebGLFramebuffer; t: WebGLTexture };
   private tex = new Map<object, WebGLTexture>();
   private n = 0;
@@ -160,7 +169,7 @@ export class Stage {
     gl.getExtension('OES_texture_float_linear');
     this.hairP = this.prog(HAIR_V, HAIR_F);
     this.headP = this.prog(HEAD_V, HEAD_F);
-    this.depthP = this.prog(HEAD_V, '#version 300 es\nprecision highp float; in vec3 vP; out vec4 o; void main() { o = vec4(0.); }');
+    this.depthP = this.prog(HEAD_V, '#version 300 es\nprecision highp float; in vec3 vP; out vec4 o; void main() { if (vP.y < -14.) discard; o = vec4(0.); }');
     this.copyP = this.prog(QUAD_V, COPY_F);
     this.finP = this.prog(QUAD_V, FINAL_F);
     this.quad = gl.createVertexArray()!;
@@ -173,6 +182,7 @@ export class Stage {
     this.tmp = this.target(half, true);
     this.acc = this.target(half, false);
     this.shade = this.target(false, true);
+    this.root = gl.createTexture()!;
     this.grid = gl.createTexture()!;
     gl.bindTexture(gl.TEXTURE_3D, this.grid);
     for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_3D, k, v);
@@ -269,6 +279,10 @@ export class Stage {
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
     gl.bindTexture(gl.TEXTURE_3D, this.grid);
     gl.texImage3D(gl.TEXTURE_3D, 0, gl.R8, G.nx, G.ny, G.nz, 0, gl.RED, gl.UNSIGNED_BYTE, h.grid);
+    gl.bindTexture(gl.TEXTURE_2D, this.root);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8, RW, RH, 0, gl.RG, gl.UNSIGNED_BYTE, h.root);
+    this.params(gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
     this.sig = '';
   }
 
@@ -323,7 +337,9 @@ export class Stage {
     const gl = this.gl;
     if (!this.hair || !this.headVao || gl.isContextLost()) return 0;
     const sig = JSON.stringify([f.yaw, f.role, look, light.key, o.exposure]);
-    const L = light.dir;
+    const L = light.dir, ex = look.own ? 1 : Math.min(1.35, Math.max(0.6, light.skin[1] / 0.38));
+    // Haarfarbe im Verhältnis zur Haut: so dunkeln Wurzeln die Kopfhaut ab
+    this.tint = look.color.map((v, k) => Math.min(1, (v * ex * 1.1) / Math.max(0.05, light.skin[k]))) as V3;
     if (sig !== this.sig || !this.last || this.last !== f) {
       this.sig = sig;
       this.last = f;
@@ -334,7 +350,7 @@ export class Stage {
       gl.clear(gl.COLOR_BUFFER_BIT);
       // Schatten der Haare auf der Haut
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.shade.f);
-      gl.clearColor(1, 1, 1, 1);
+      gl.clearColor(1, 0, 1, 1);
       gl.enable(gl.DEPTH_TEST);
       gl.disable(gl.BLEND);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -342,6 +358,8 @@ export class Stage {
       this.cam(this.headP, f.cam, L);
       gl.uniform1f(this.headP.u('uKey'), light.key);
       gl.uniform1f(this.headP.u('uIn'), 0);
+      this.bind(5, this.root);
+      gl.uniform1i(this.headP.u('uRoot'), 5);
       gl.bindVertexArray(this.headVao);
       gl.drawElements(gl.TRIANGLES, this.headN, gl.UNSIGNED_SHORT, 0);
     }
@@ -408,6 +426,7 @@ export class Stage {
     gl.useProgram(p.p);
     this.bind(0, this.acc.t); this.bind(2, plate); this.bind(3, this.shade.t); this.bind(4, photo);
     gl.uniform1i(p.u('uAcc'), 0); gl.uniform1i(p.u('uPlate'), 2); gl.uniform1i(p.u('uShade'), 3); gl.uniform1i(p.u('uPhoto'), 4);
+    gl.uniform3fv(p.u('uTint'), this.tint);
     gl.uniform1f(p.u('uN'), Math.max(1, this.n));
     gl.uniform1f(p.u('uSplit'), split);
     gl.uniform1f(p.u('uBlur'), Math.min(1.7, Math.max(0.45, 21.5 / f.detail - 0.6)));

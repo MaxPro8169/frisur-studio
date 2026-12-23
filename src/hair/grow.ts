@@ -1,6 +1,6 @@
 import { skullPoint, skullRadius } from '../core/head';
 import { clamp, cross, dot, lerp, norm, rng, smooth, V3 } from '../core/math';
-import { HairParams, Hairline, lineAt } from './params';
+import { fadeAt, fadeMin, HairParams, Hairline, lineAt } from './params';
 
 export interface GrowInput {
   R: Float32Array;
@@ -23,7 +23,10 @@ export interface Hair {
   first: Uint32Array;
   /** Dichtegitter für Schatten */
   grid: Uint8Array;
+  /** Kopfhaut-Karte RW×RH: Stoppelschatten (0..255) und Schädelradius (cm·16) */
+  root: Uint8Array;
 }
+export const RW = 384, RH = 192;
 export const G = { nx: 88, ny: 104, nz: 88, x: -20, y: -34, z: -21, s: 0.46 };
 
 const DEG = 180 / Math.PI;
@@ -34,26 +37,21 @@ const azOf = (p: V3) => Math.atan2(p[0], p[2]) * DEG;
 export function lengthAt(h: HairParams, line: Hairline, p: V3): { L: number; top: number } {
   const az = azOf(p), a = Math.abs(az), el = elOf(p), b = lineAt(line, az);
   // Ridge: Übergang Seite → Oberkopf (Höhe in cm über Schädelmitte)
-  const back = smooth(100, 150, a), ridge = lerp(4.7, 5.2, back) - (h.fade === 'high' ? 0 : 0.2);
-  const w = lerp(lerp(1.6, 2.9, back), 0.35, h.cut), frontal = 1 - smooth(38, 56, a);
+  const back = smooth(100, 150, a), blend = h.fade === 'none' || h.fade.startsWith('taper') ? 0 : 1 - h.cut, ridge = lerp(4.6, 5, back) + blend * lerp(0.3, 1, back);
+  const w = lerp(lerp(2.1, 2.9, back) + blend * 0.7, 0.35, h.cut), frontal = 1 - smooth(38, 56, a);
   const top = Math.max(smooth(ridge - w, ridge + w, p[1]), frontal);
   const z = p[2], Lt = z > 2 ? lerp(h.top, h.front, smooth(2, 7.5, z)) : lerp(h.crown, h.top, smooth(-6, 2, z));
-  const Ls = lerp(h.side, h.back, back);
-  let L = lerp(Ls, Lt, top);
-  // Fade: läuft wie beim Friseur waagerecht um den Kopf (absolute Höhe), nicht parallel zum Ansatz
+  const Ls = lerp(h.side, h.back, back), geo = (u: number, v: number, t: number) => Math.max(u, 0.01) * Math.pow(Math.max(v, 0.01) / Math.max(u, 0.01), t);
+  // verblendet wächst die Länge gleichmäßig (jeder Aufsatz ein Schritt), abgesetzt springt sie
+  let L = lerp(geo(Ls, Lt, top), lerp(Ls, Lt, top), h.cut);
   const up = ((el - b) / DEG) * 9.2, y = p[1];
   if (h.fade !== 'none') {
-    const lo = lerp(0.22, 0.05, h.skin);
-    let q: number;
-    if (h.fade === 'taper') {
-      // nur Koteletten und Nackenkante auslaufen lassen
-      const burn = (1 - smooth(78, 86, a)) * smooth(56, 64, a), nape = smooth(118, 134, a);
-      q = 1 - Math.max(burn * (1 - smooth(-3.6, 0.6, y)), nape * (1 - smooth(-7.6, -3.4, y)), (1 - Math.max(burn, nape)) * (1 - smooth(0, 0.9, up)) * 0.8);
-    } else {
-      const y1 = { low: lerp(1.3, -2.2, back), mid: lerp(3.1, 1.2, back), high: lerp(5, 4, back) }[h.fade], band = { low: 3.4, mid: 4.2, high: 4.6 }[h.fade];
-      q = smooth(y1 - band, y1, y);
+    const yl = Math.sin(b / DEG) * Math.hypot(...p), t = fadeAt(h, a, y, yl), lo = Math.min(fadeMin(h), L);
+    if (t < 1) {
+      // Gleichmäßig dunkler werden, nicht gleichmäßig länger: Deckung D = 1 − e^(−2,3·L)
+      const D = Math.min(0.985, 1 - Math.exp(-2.3 * L)), l = Math.max(lo, -Math.log(1 - t * D) / 2.3);
+      L = lerp(Math.min(l, L), L, smooth(0.62, 1, t));
     }
-    L = lerp(L, lerp(Math.min(lo, L), L, q ** 1.8), 1 - frontal * (h.fade === 'taper' ? 1 : 0.9));
   } else if (Ls < 3) L = lerp(L * lerp(1, 0.7, 1 - top), L, smooth(0, 1.5, up));
   return { L: Math.max(L, 0.01), top };
 }
@@ -180,9 +178,9 @@ export function grow(g: GrowInput): Hair {
   const target = 105000 * g.quality * clamp(g.density, 0.4, 1.5);
   // mittlerer Flächenbedarf: Kugelfläche mit variierendem Radius
   const a1 = 0.7548776662466927, a2 = 0.5698402909980532;
-  const tries = Math.round(target * 2.9);
+  const tries = Math.round(target * 2.9), jit = 1.2 / Math.sqrt(tries);
   for (let i = 0; i < tries; i++) {
-    const u = (0.5 + i * a1) % 1, v = (0.5 + i * a2) % 1, y = lerp(-0.8, 1, v), az = (u - 0.5) * 360, el = Math.asin(y) * DEG;
+    const u = (0.5 + i * a1 + (r() - 0.5) * jit) % 1, v = clamp(((0.5 + i * a2) % 1) + (r() - 0.5) * jit), y = lerp(-0.8, 1, v), az = (u - 0.5) * 360, el = Math.asin(y) * DEG;
     const b = lineAt(g.line, az), above = ((el - b) / DEG) * 9.2;
     // unregelmäßiger, weicher Ansatz
     const edge = above + noise(az * 0.16, 5, 2) * 0.32 + noise(az * 0.6, 1, 7) * 0.14;
@@ -191,7 +189,8 @@ export function grow(g: GrowInput): Hair {
     if (r() > (R / 10.5) ** 2) continue;
     if (r() > lerp(0.12, 1, smooth(0, 0.6, edge))) continue;
     const { p, n } = skullPoint(g.R, az, el);
-    const { L, top } = lengthAt(h, g.line, p);
+    // am Verlauf Haar für Haar leicht versetzt, sonst entstünde eine Kante
+    const { L, top } = lengthAt(h, g.line, h.fade === 'none' ? p : [p[0], p[1] + (r() - 0.5) * 0.9, p[2]]);
     // Lange Haare decken stärker: weniger Strähnen nötig
     if (r() < smooth(0.7, 3, L) * 0.42 + smooth(4, 26, L) * (0.24 + 0.08 * smooth(0.1, 0.5, h.curl))) continue;
     roots.push({ p, n, L, top, edge });
@@ -292,6 +291,14 @@ export function grow(g: GrowInput): Hair {
         for (let k = 0; k < 3; k++) pos[b + i * 4 + k] = src[i * 4 + k] + bi[k] * ca + no[k] * (sa + am * 0.6);
       }
     }
+    // Langes gescheiteltes Haar rahmt das Gesicht: einzelne Strähnen quer über Augen und Nase zur Seite schieben
+    if (h.part !== 'none' && Lr > 15) {
+      const ex = pos[(o - 1) * 4], sd = (Math.abs(ex) > 2 ? ex > 0 : q.p[0] > partX(h)) ? 1 : -1, lk = smooth(15, 24, Lr);
+      for (let i = 1; i < m; i++) {
+        const u = (o - m + i) * 4, y = pos[u + 1], a = lk * smooth(5, 0, y) * smooth(3, 5.5, pos[u + 2]) * smooth(-24, -15, y), xs = pos[u] * sd, lim = 6.2 - 0.12 * Math.max(0, -y - 4);
+        if (a > 0 && xs < lim) pos[u] = sd * lerp(xs, lim - (lim - xs) * 0.12, a);
+      }
+    }
     // Nie unter die Haut
     for (let i = 1; i < m; i++) {
       const u = (o - m + i) * 4, x = pos[u], y = pos[u + 1], z = pos[u + 2];
@@ -301,7 +308,22 @@ export function grow(g: GrowInput): Hair {
     }
   }
   first[roots.length] = e;
-  return { pos, att, idx, strands: roots.length, first, grid: densityGrid(pos, idx) };
+  return { pos, att, idx, strands: roots.length, first, grid: densityGrid(pos, idx), root: rootMap(g) };
+}
+
+/** Haarwurzeln färben die Kopfhaut: rasiert ein Hauch, ab etwa 1 cm fast deckend */
+export const stubble = (L: number) => 0.8 * (1 - Math.exp(-2 * Math.pow(L, 0.62)));
+function rootMap(g: GrowInput): Uint8Array {
+  const o = new Uint8Array(RW * RH * 2), k = Math.min(1.1, 0.35 + 0.65 * g.density);
+  for (let j = 0; j < RH; j++) for (let i = 0; i < RW; i++) {
+    const az = (i / RW) * 360 - 180, el = ((j + 0.5) / RH) * 180 - 90, c = Math.cos(el / DEG), d: V3 = [c * Math.sin(az / DEG), Math.sin(el / DEG), c * Math.cos(az / DEG)];
+    const R = skullRadius(g.R, ...d), q = (j * RW + i) * 2;
+    o[q + 1] = Math.min(255, R * 16);
+    const above = ((el - lineAt(g.line, az)) / DEG) * 9.2 + noise(az * 0.16, 5, 2) * 0.32 + noise(az * 0.6, 1, 7) * 0.14;
+    if (above <= 0) continue;
+    o[q] = 255 * Math.min(1, k * stubble(lengthAt(g.p, g.line, [d[0] * R, d[1] * R, d[2] * R]).L) * smooth(0, 0.7, above));
+  }
+  return o;
 }
 
 /** Haardichte im Raum (für Umgebungsverdeckung und weiche Schatten) */

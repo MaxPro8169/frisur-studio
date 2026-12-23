@@ -13,4 +13,4 @@ export function h<K extends keyof HTMLElementTagNameMap>(tag: K, a: Record<strin
   e.append(...kids.filter((k): k is Node | string => !!k));
   return e;
 }
-export const cm = (v: number) => (v < 1.05 ? `${Math.max(0, Math.round(v * 10))} mm` : `${v.toFixed(v < 10 ? 1 : 0).replace('.', ',')} cm`);
+export const cm = (v: number) => (v < 1.05 ? `${String(Math.max(0, v < 0.7 ? Math.round(v * 20) / 2 : Math.round(v * 10))).replace(".", ",")} mm` : `${v.toFixed(v < 10 ? 1 : 0).replace('.', ',')} cm`);

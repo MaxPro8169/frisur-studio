@@ -9,9 +9,9 @@ Scanne deinen Kopf rundum und probiere Frisuren auf deinen **echten Fotos** aus.
 - **Rundum-Scan** (Drehstuhl), Schnell-Scan (nur Kopf drehen), Video- oder Foto-Upload, mit Sprachansagen
 - **Haaransatz messen:** im zweiten Schritt streichst du die Haare aus der Stirn
 - **Jetzige Frisur erkennen:** Struktur, Farbe, Längenbereich, Ansatz, mit Nahaufnahme deiner echten Haare
-- **31 Frisuren** auf deinem Kopf, aus jedem gescannten Blickwinkel, mit Vorher/Nachher-Vergleich
+- **57 Frisuren** auf deinem Kopf (Taper und Fades in jeder Höhe, Buzz Cuts von 1,5 bis 25 mm, Mullets, Wolf Cuts, Mod Cut), aus jedem gescannten Blickwinkel, mit Vorher/Nachher-Vergleich
 - **Passt / geht / eher nicht** mit Begründung nach Gesichtsform, Stirn, Ansatz, Haarstruktur und Länge
-- **Alles einstellbar:** Längen, Fade, Scheitel, Fülle, Locken, Haaransatz, Dichte, Farbe
+- **Alles einstellbar:** Längen, Fade (Art, Höhe, Verlauf), Scheitel, Fülle, Locken, Haaransatz, Dichte, Farbe
 - **Friseurkarte:** ein Bild mit mehreren Ansichten, Längen und der Ansage für den Friseur
 
 Alle Bilder bleiben auf dem Gerät.

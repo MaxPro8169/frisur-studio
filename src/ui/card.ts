@@ -1,8 +1,8 @@
-import type { HairParams } from '../hair/params';
+import { Fade, fadeMin, HairParams } from '../hair/params';
 import { $, cm, h } from './dom';
 import type { Viewer } from './viewer';
 
-const FADE = { none: 'kein Fade', taper: 'Taper an Koteletten und Nacken', low: 'Low Fade', mid: 'Mid Fade', high: 'High Fade' }, PART = { none: 'kein Scheitel', left: 'Scheitel links', center: 'Mittelscheitel', right: 'Scheitel rechts' };
+export const FADE: Record<Fade, string> = { none: 'kein Fade', 'taper-low': 'Low Taper Fade', 'taper-mid': 'Mid Taper Fade', 'taper-high': 'High Taper Fade', low: 'Low Fade', mid: 'Mid Fade', high: 'High Fade', drop: 'Drop Fade', burst: 'Burst Fade' }, PART = { none: 'kein Scheitel', left: 'Scheitel links', center: 'Mittelscheitel', right: 'Scheitel rechts' };
 
 /** Friseurkarte: mehrere Ansichten, Längen und Ansage als ein Bild */
 export async function openCard(o: { viewer: Viewer; name: string; ask: string; p: HairParams; real: boolean; changed: boolean; split: number }) {
@@ -19,7 +19,7 @@ export async function openCard(o: { viewer: Viewer; name: string; ask: string; p
   g.font = F(36);
   const ask = o.changed ? [] : wrap(o.ask, W - 96), p = o.p;
   const info = o.real ? [] : [[['Vorn', cm(p.front)], ['Oben', cm(p.top)], ['Wirbel', cm(p.crown)], ['Seiten', cm(p.side)], ['Nacken', cm(p.back)]]][0];
-  const cuts = o.real ? '' : [FADE[p.fade], PART[p.part], p.cut > 0.5 ? 'harte Kante zum Deckhaar' : ''].filter(Boolean).join(', ');
+  const cuts = o.real ? '' : [p.fade === 'none' ? '' : `${FADE[p.fade]} ${p.skin > 0.9 ? 'auf Haut' : `auf ${(fadeMin(p) * 10).toFixed(1).replace('.', ',')} mm`}`, PART[p.part], p.cut > 0.5 ? 'harte Kante zum Deckhaar' : ''].filter(Boolean).join(', ');
   c.height = Math.round(y1 + 30 + ask.length * 48 + (info.length ? 210 : 0) + 40);
   g.fillStyle = '#f3f5f6'; g.fillRect(0, 0, W, c.height);
   g.fillStyle = '#15191c'; g.font = '750 92px "Sofia Sans Extra Condensed Variable", sans-serif';

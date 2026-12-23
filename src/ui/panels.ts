@@ -2,7 +2,7 @@ import type { FaceFacts, HairFacts, Verdict } from '../analysis/analyse';
 import type { LineResult } from '../analysis/hairline';
 import { project } from '../core/camera';
 import { Head, skullPoint } from '../core/head';
-import { Fade, HairParams, lineAt, Part } from '../hair/params';
+import { Fade, fadeMin, HairParams, lineAt, Part } from '../hair/params';
 import { COLORS, Style } from '../hair/styles';
 import type { Frame } from '../photo/frame';
 import { cm, h } from './dom';
@@ -10,8 +10,8 @@ import { cm, h } from './dom';
 export interface Tune { line: number; density: number }
 export interface Paint { id: string; custom: string; gloss: number }
 
-export interface Row { id: string; name: string; v: Verdict | null; thumb: string | null; group: Style['group'] | 'own' }
-export const FILTERS = ['Passt zu dir', 'Alle', 'Kurz', 'Mittel', 'Lang', 'Gemerkt'] as const;
+export interface Row { id: string; name: string; v: Verdict | null; thumb: string | null; group: Style['group'] | 'own'; tag?: 'fade'; tag2?: Style['tag'] }
+export const FILTERS = ['Passt zu dir', 'Alle', 'Fades', 'Buzz Cut', 'Mullet & Wolf', 'Kurz', 'Mittel', 'Lang', 'Gemerkt'] as const;
 export type Filter = (typeof FILTERS)[number];
 
 export function stylesPanel(o: { rows: Row[]; filter: Filter; favs: string[]; cur: string; onFilter: (f: Filter) => void; onPick: (id: string) => void; watch: (el: HTMLElement, id: string) => void }): Node[] {
@@ -20,6 +20,9 @@ export function stylesPanel(o: { rows: Row[]; filter: Filter; favs: string[]; cu
     if (o.filter === 'Alle') return true;
     if (o.filter === 'Passt zu dir') return r.v!.label === 'passt';
     if (o.filter === 'Gemerkt') return o.favs.includes(r.id);
+    if (o.filter === 'Fades') return r.tag === 'fade';
+    if (o.filter === 'Buzz Cut') return r.tag2 === 'buzz';
+    if (o.filter === 'Mullet & Wolf') return r.tag2 === 'mullet';
     return r.group === o.filter.toLowerCase();
   });
   const chips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Filter' }, ...FILTERS.map((f) => h('button', { 'aria-pressed': String(f === o.filter), onclick: () => o.onFilter(f) }, f)));
@@ -34,11 +37,13 @@ export function stylesPanel(o: { rows: Row[]; filter: Filter; favs: string[]; cu
   return [chips, none ?? grid];
 }
 
-const FADES: [Fade, string][] = [['none', 'Ohne'], ['taper', 'Taper'], ['low', 'Low'], ['mid', 'Mid'], ['high', 'High']];
+const FADES: [Fade, string][] = [['none', 'Ohne'], ['taper-low', 'Low Taper'], ['taper-mid', 'Mid Taper'], ['taper-high', 'High Taper'], ['low', 'Low Fade'], ['mid', 'Mid Fade'], ['high', 'High Fade'], ['drop', 'Drop Fade'], ['burst', 'Burst Fade']];
+/** Aufsätze der Haarschneidemaschine in mm */
+const GUARDS = [0.5, 1.5, 3, 4.5, 6, 9, 12, 15, 18, 21, 25];
 const PARTS: [Part, string][] = [['none', 'Ohne'], ['left', 'Links'], ['center', 'Mitte'], ['right', 'Rechts']];
 const pct = (v: number) => `${Math.round(v * 100)} %`;
 
-export function adjustPanel(p: HairParams, t: Tune, set: (live: boolean) => void, reset: () => void, changed: boolean): Node[] {
+export function adjustPanel(p: HairParams, t: Tune, set: (live: boolean) => void, reset: () => void, o: { buzz: boolean; again: () => void; side: () => void }, changed: boolean): Node[] {
   // Längen: feine Schritte unten, grobe oben
   const lenTo = (v: number) => 0.1 + 49.9 * (v / 100) ** 2.4, lenOf = (l: number) => 100 * (Math.max(0, l - 0.1) / 49.9) ** (1 / 2.4);
   const slide = (name: string, v: number, show: (x: number) => string, put: (x: number) => void, min = 0, max = 100, to = (x: number) => x, of = (x: number) => x) => {
@@ -52,15 +57,20 @@ export function adjustPanel(p: HairParams, t: Tune, set: (live: boolean) => void
   const len = (name: string, k: 'front' | 'top' | 'crown' | 'side' | 'back') => slide(name, p[k], cm, (x) => (p[k] = x), 0, 100, lenTo, lenOf);
   const unit = (name: string, k: 'skin' | 'curl' | 'messy' | 'lift' | 'hold' | 'cut' | 'clump', show = pct) => slide(name, p[k], show, (x) => (p[k] = x), 0, 100, (x) => x / 100, (x) => x * 100);
   const seg = <T extends string>(name: string, list: [T, string][], cur: T, put: (v: T) => void) => {
-    const g = h('div', { class: 'pick', role: 'group', 'aria-label': name }, ...list.map(([v, l]) => h('button', { 'aria-pressed': String(v === cur), onclick: (e: Event) => { put(v); g.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b === e.currentTarget))); set(false); } }, l)));
+    const g = h('div', { class: list.length > 5 ? 'pick many' : 'pick', role: 'group', 'aria-label': name }, ...list.map(([v, l]) => h('button', { 'aria-pressed': String(v === cur), onclick: (e: Event) => { put(v); g.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b === e.currentTarget))); set(false); } }, l)));
     return h('div', { class: 'sg' }, h('span', {}, name), g);
   };
   const curlName = (v: number) => (v < 0.08 ? 'glatt' : v < 0.24 ? 'leicht wellig' : v < 0.5 ? 'wellig' : v < 0.85 ? 'lockig' : 'kraus');
   const box = (t: string, ...k: Node[]) => h('fieldset', {}, h('legend', {}, t), ...k);
+  const mm = (v: number) => `${String(v).replace('.', ',')} mm`, all = [p.front, p.top, p.crown, p.side, p.back], same = GUARDS.find((g) => all.every((v) => Math.abs(v * 10 - g) < 0.3));
+  const up = (v: number) => (Math.abs(v) < 0.1 ? 'wie üblich' : `${Math.abs(v).toFixed(1).replace('.', ',')} cm ${v > 0 ? 'höher' : 'tiefer'}`);
   return [
     h('div', { class: 'adj' },
+      ...(o.buzz ? [box('Aufsatz', seg('Rundum gleich', GUARDS.map((g) => [String(g), mm(g)] as [string, string]), String(same ?? ''), (v) => { const l = +v / 10; p.front = p.top = p.crown = p.side = p.back = l; p.vol = 0.1 + l / 4; p.volSide = 0.1 + l / 10; queueMicrotask(o.again); }))] : []),
+      box('Fade', seg('Art', FADES, p.fade, (v) => { p.fade = v; o.side(); }),
+        slide('Höhe', p.fadeUp, up, (v) => (p.fadeUp = v), -2, 2.5), slide('Verlauf', p.fadeLen, (v) => (v < 0.8 ? 'kurz und hart' : v > 1.25 ? 'lang und weich' : 'normal'), (v) => (p.fadeLen = v), 0.5, 1.6),
+        unit('Unten', 'skin', () => (p.skin > 0.9 ? 'auf Haut' : mm(Math.round(fadeMin(p) * 100) / 10))), unit('Harte Kante zum Deckhaar', 'cut')),
       box('Längen', len('Vorn', 'front'), len('Oben', 'top'), len('Wirbel', 'crown'), len('Seiten', 'side'), len('Nacken', 'back')),
-      box('Übergang', seg('Fade', FADES, p.fade, (v) => (p.fade = v)), unit('Bis auf die Haut', 'skin'), unit('Harte Kante zum Deckhaar', 'cut')),
       box('Fall', seg('Scheitel', PARTS, p.part, (v) => (p.part = v)),
         slide('Richtung', p.flow, (v) => (v > 0.2 ? 'nach vorn' : v < -0.2 ? 'nach hinten' : 'neutral'), (v) => (p.flow = v), -1, 1),
         slide('Seitlich', p.sweep, (v) => (v > 0.12 ? 'zu deiner linken Seite' : v < -0.12 ? 'zu deiner rechten Seite' : 'mittig'), (v) => (p.sweep = v), -1, 1),
