@@ -60,3 +60,16 @@ test('Lücken füllen: bekannte Farbe setzt sich fort', () => {
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (x < 8) { c[y * w + x] = 0.6; k[y * w + x] = 1; }
   pushPull(c, k, w, h, 1).forEach((v) => assert.ok(Math.abs(v - 0.6) < 0.02));
 });
+
+test('Scan: Arme am Kopf werden erkannt, Gesicht und Schultern nicht', async () => {
+  const { armArea } = await import('../src/scan/build');
+  const n = 256, cam = { f: 1000, cx: 500, cy: 500, R: FRONT, t: [0, 0, 60] } as Parameters<typeof armArea>[1], k = 1000 / 60, s = 34 * k;
+  const mask = (on: (x: number, y: number) => boolean) => {
+    const skin = new Uint8Array(n * n), m = { x: 500 - s / 2, y: 500 - s / 2, s, hair: skin.slice(), body: skin.slice(), skin };
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) if (on(((i + 0.5) / n - 0.5) * 34, -((j + 0.5) / n - 0.5) * 34)) skin[j * n + i] = 255;
+    return m;
+  };
+  const face = (x: number, y: number) => (x / 7.5) ** 2 + ((y + 3) / 10) ** 2 < 1 || y < -14;
+  assert.equal(armArea(mask(face), cam), 0);
+  assert.ok(armArea(mask((x, y) => face(x, y) || (Math.abs(x) > 9 && Math.abs(y - 3) < 3)), cam) > 14);
+});

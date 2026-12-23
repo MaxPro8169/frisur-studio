@@ -28,15 +28,23 @@ const face = (mode: 'VIDEO' | 'IMAGE') =>
   );
 export const faceVideo = () => (vid ??= face('VIDEO'));
 export const faceImage = () => (img ??= face('IMAGE'));
-export const segmenter = () =>
-  (seg ??= make(async (delegate) =>
-    ImageSegmenter.createFromOptions(await fileset(), {
-      baseOptions: { modelAssetPath: base + 'models/selfie_multiclass.tflite', delegate },
-      runningMode: 'IMAGE',
-      outputCategoryMask: false,
-      outputConfidenceMasks: true,
-    }),
-  ));
+/** Auf iPad und iPhone liefert die Grafikkarte hier teils leere Masken. Der Prozessor rechnet überall gleich. */
+let segOn: 'CPU' | 'GPU' = 'CPU';
+const segWith = async (delegate: 'CPU' | 'GPU') =>
+  ImageSegmenter.createFromOptions(await fileset(), {
+    baseOptions: { modelAssetPath: base + 'models/selfie_multiclass.tflite', delegate },
+    runningMode: 'IMAGE',
+    outputCategoryMask: false,
+    outputConfidenceMasks: true,
+  });
+export const segmenter = () => (seg ??= segWith(segOn).catch(() => segWith(segOn === 'CPU' ? 'GPU' : 'CPU')));
+/** anderer Rechenweg, falls die Masken unbrauchbar sind */
+export async function swapSegmenter() {
+  const old = seg;
+  segOn = segOn === 'CPU' ? 'GPU' : 'CPU';
+  seg = null;
+  await old?.then((s) => s.close()).catch(() => undefined);
+}
 
 let lastTs = 0;
 /** Landmarken für ein Videobild; Zeitstempel müssen über alle Scans hinweg steigen */

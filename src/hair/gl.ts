@@ -43,7 +43,14 @@ precision highp float; precision highp sampler3D;
 layout(location=0) in vec4 aPrev; layout(location=1) in vec4 aCur; layout(location=2) in vec4 aNext; layout(location=3) in vec4 aAtt;
 ${CAM}${MARCH}
 uniform vec4 uSH; uniform vec3 uL; uniform float uKey; uniform vec3 uCol, uTip; uniform vec4 uMix; uniform float uExp;
-out vec3 vC; out float vZ; out vec2 vR;
+out vec3 vC; out float vZ; out vec3 vR;
+/** Liegt der Hals zwischen Haar und Kamera? (Zylinder, unabhängig von der Fotomaske) */
+float behindNeck(vec3 p) {
+  if (p.y > -8.5) return 0.;
+  vec2 a = vec2(0., -2.) - p.xz, d = normalize((-(uT * uR) - p).xz);
+  float s = dot(a, d);
+  return s > 0. && length(a - d * s) < 4.6 ? 1. : 0.;
+}
 void main() {
   vec3 p = aCur.xyz, a = aPrev.w > aCur.w ? p : aPrev.xyz, b = aNext.w < aCur.w ? p : aNext.xyz, c;
   gl_Position = proj(p, c);
@@ -73,13 +80,14 @@ void main() {
   col += sp * (s1 * .15 * fres * (.3 + 1.2 * rs) + s2 * (alb * 1.6 + .012) * .8);
   // Gegenlicht an dünnen Randhaaren
   col += alb * .25 * exp(-ao * 1.6) * pow(1. - abs(dot(V, N)), 3.);
-  vC = col * uExp; vZ = c.z; vR = vec2(t, fract(rs * 91.7));
+  vC = col * uExp; vZ = c.z; vR = vec3(t, fract(rs * 91.7), behindNeck(p));
 }`;
 const HAIR_F = `#version 300 es
 precision highp float;
-in vec3 vC; in float vZ; in vec2 vR; out vec4 o;
+in vec3 vC; in float vZ; in vec3 vR; out vec4 o;
 uniform sampler2D uMask; uniform float uBodyZ; uniform float uSeed;
 void main() {
+  if (vR.z > .5) discard;
   if (vR.x > .8 && fract(vR.y + uSeed) < (vR.x - .8) * 3.5) discard;
   if (vZ > uBodyZ && texture(uMask, gl_FragCoord.xy / vec2(${FW}., ${FH}.)).r > .5) discard;
   o = vec4(vC, 1.);

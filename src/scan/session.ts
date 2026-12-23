@@ -4,7 +4,7 @@ import { clamp } from '../core/math';
 import { makeCanvas, Pic } from '../core/pic';
 
 export type Mode = 'rundum' | 'schnell' | 'video';
-export type Phase = 'front' | 'hairline' | 'turn' | 'top' | 'done';
+export type Phase = 'front' | 'hairline' | 'down' | 'turn' | 'top' | 'done';
 export const BINS = 48;
 
 /** Ein gespeichertes Einzelbild: Ausschnitt um den Kopf + Landmarken im Ausschnitt */
@@ -222,7 +222,14 @@ export class Session {
         prog = clamp(this.hold / 5200);
         if (ok && this.hold > 3200) this.candidate(src, w, h, lm, score, 'hairline');
         if (!hint) hint = ok ? '' : 'Gerade in die Kamera schauen';
-        if (prog >= 1) { this.commit(); this.go('turn', t); }
+        if (prog >= 1) { this.commit(); this.go('down', t); }
+        break;
+      }
+      case 'down': {
+        // Erst weiter, wenn die Hände unten sind, sonst landen sie in den Rundum-Fotos
+        if (face && Math.abs(this.yaw) < 16) this.hold += dt;
+        prog = clamp(this.hold / 2200);
+        if (prog >= 1 || el > 7000) this.go('turn', t);
         break;
       }
       case 'turn': {
@@ -249,7 +256,7 @@ export class Session {
   /** nächste Phase */
   go(p: Phase, t = this.lastT) { this.phase = p; this.hold = 0; this.t0 = t; this.best = null; }
   skip() {
-    if (this.phase === 'hairline') this.go('turn');
+    if (this.phase === 'hairline') this.go('down');
     else if (this.phase === 'top') { this.commit(); this.go('done'); }
   }
 

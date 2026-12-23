@@ -1,5 +1,5 @@
 import { Cam, project } from '../core/camera';
-import { Head } from '../core/head';
+import { Head, skullRadius } from '../core/head';
 import { clamp, lerp, quantile, smooth, solve, toLin, toSrgb } from '../core/math';
 import { Pic } from '../core/pic';
 import { raster } from '../core/raster';
@@ -39,8 +39,10 @@ export interface Work extends Omit<Frame, 'photo' | 'plate' | 'hair' | 'skin' | 
   body: Float32Array;
 }
 export async function pack(w: Work): Promise<Frame> {
-  const q = (a: Float32Array) => Uint8Array.from(a, (v) => clamp(v) * 255), photo = await Pic.from(w.photo, 0.93);
-  return { ...w, photo, plate: w.plate ? await Pic.from(w.plate, 0.93) : photo, hair: q(w.hair), skin: q(w.skin), body: q(w.body) };
+  const q = (a: Float32Array) => Uint8Array.from(a, (v) => clamp(v) * 255), photo = await Pic.from(w.photo, 0.93), plate = w.plate ? await Pic.from(w.plate, 0.93) : photo;
+  // Safari gibt Leinwände sonst zu spät frei und liefert dann leere Bilder
+  for (const c of [w.photo, w.plate]) if (c) c.width = c.height = 0;
+  return { ...w, photo, plate, hair: q(w.hair), skin: q(w.skin), body: q(w.body) };
 }
 
 /** Kopf ausschneiden und auf festes Format bringen */
@@ -165,6 +167,25 @@ export function makePlate(f: Work, head: Head, light: Light) {
   const er = dilate(f.hair, HW, HH, 5), tight = dilate(f.hair, HW, HH, 1), far = dilate(f.hair, HW, HH, 13);
   // Außerhalb des Kopfes großzügiger löschen: feine abstehende Spitzen
   for (let i = 0; i < n; i++) if (!cover[i] && f.skin[i] < 0.3 && f.body[i] < 0.3 && ((i / HW) | 0) < HH * 0.45) er[i] = Math.max(er[i], far[i]);
+  // Haarspitzen, die die Maske übersehen hat: nahe am Haar, haarfarben und deutlich anders als der Hintergrund dort
+  {
+    const Y = new Float32Array(n), w = new Float32Array(n), zone = dilate(er, HW, HH, 20), cand = new Float32Array(n);
+    let hs = 0, hn = 0, any = false;
+    for (let i = 0; i < n; i++) {
+      Y[i] = 0.25 * L[i * 3] + 0.65 * L[i * 3 + 1] + 0.1 * L[i * 3 + 2] + 0.004;
+      if (f.hair[i] > 0.9) { hs += Math.log(Y[i]); hn++; }
+      w[i] = er[i] < 0.05 && !cover[i] ? 1 : 0;
+    }
+    if (hn > 200) {
+      const hl = hs / hn, a = boxBlur(Y.map((v, i) => Math.log(v) * w[i]), HW, HH, 34), q = boxBlur(w, HW, HH, 34);
+      for (let i = 0; i < HW * Math.round(HH * 0.45); i++) {
+        if (!w[i] || zone[i] < 0.5 || q[i] < 0.1 || f.skin[i] > 0.3 || f.body[i] > 0.3) continue;
+        const v = Math.log(Y[i]), d = Math.abs(v - a[i] / q[i]);
+        if (d > 0.45 && Math.abs(v - hl) < Math.min(0.4, d * 0.6)) { cand[i] = 1; any = true; }
+      }
+      if (any) { const c = dilate(cand, HW, HH, 4); for (let i = 0; i < n; i++) if (!cover[i] && f.skin[i] < 0.3) er[i] = Math.max(er[i], c[i]); }
+    }
+  }
   const browDist = (x: number, y: number, z: number) => {
     let m = 9;
     for (const q of BROW) m = Math.min(m, Math.hypot(head.lm[q * 3] - x, head.lm[q * 3 + 1] - y, head.lm[q * 3 + 2] - z));
@@ -186,6 +207,22 @@ if (y > 1.6 || (y > -3.5 && x > 4.6 && browDist(b.P[i * 3], y, b.P[i * 3 + 2]) >
   // Hals nur dort ergänzen, wo er sein kann; Schultern gehören zu Kleidung oder Foto
   const room = new Float32Array(n);
   for (let i = 0; i < n; i++) if (b.Z[i]) { const x = b.P[i * 3], y = b.P[i * 3 + 1], z = b.P[i * 3 + 2]; room[i] = y > -12 || (y > -19 && Math.hypot(x, z + 2) < 5.4) ? 1 : 0; if (y < -7 && Math.hypot(x, z + 2) > lerp(8.2, 5.4, smooth(-7, -11, y))) room[i] = 0; if (!room[i]) cover[i] = 0; }
+  // Ohren der Vorlage: wo das Foto das echte Ohr zeigt, dort kein zweites aus Haut dazumalen
+  const lobe = new Float32Array(n).fill(1);
+  let lobes = false;
+  for (const sd of [-1, 1]) {
+    const ear: number[] = [];
+    let real = 0;
+    for (let i = 0; i < n; i++) if (b.Z[i]) {
+      const x = b.P[i * 3], y = b.P[i * 3 + 1], z = b.P[i * 3 + 2];
+      if (x * sd < 6 || y > 1.5 || y < -7.5 || z < -2.5 || Math.hypot(x, y, z) < skullRadius(head.R, x, y, z) + 0.35) continue;
+      ear.push(i);
+      if (f.skin[i] > 0.6) real++;
+    }
+    if (real > ear.length * 0.35) for (const i of ear) if (f.skin[i] < 0.75) { lobe[i] = 0; lobes = true; }
+  }
+  // Kopfumriss und Schattierung hinter dem Ohr aus der Umgebung fortsetzen
+  if (lobes) { const c = pushPull(cover, lobe, HW, HH, 1); for (let i = 0; i < n; i++) if (!lobe[i]) cover[i] = smooth(0.4, 0.6, c[i]); }
   const near = dilate(room, HW, HH, 3);
   const y0 = project(f.cam, [0, -4.5, -2])[1] / 2, y1 = project(f.cam, [0, -7, -2])[1] / 2;
   for (let y = Math.max(0, y0 | 0); y < HH; y++) for (let x = 0; x < HW; x++) {
@@ -207,6 +244,7 @@ if (y > 1.6 || (y > -3.5 && x > 4.6 && browDist(b.P[i * 3], y, b.P[i * 3 + 2]) >
       for (let k = 0; k < 3; k++) ratio[i * 3 + k] = L[i * 3 + k] / shade[i];
     }
   }
+  if (lobes) { const w = lobe.map((v, i) => (b.Z[i] ? v : 0)), c = pushPull(shade, w, HW, HH, 1); for (let i = 0; i < n; i++) if (!lobe[i]) { shade[i] = c[i]; wk[i] = 0; } }
   const lum = (r: ArrayLike<number>, i = 0) => 0.25 * r[i] + 0.65 * r[i + 1] + 0.1 * r[i + 2];
   // Ausreißer (Schatten unter Haaren, Glanz) dämpfen
   const ls: number[] = [];
@@ -226,7 +264,12 @@ if (y > 1.6 || (y > -3.5 && x > 4.6 && browDist(b.P[i * 3], y, b.P[i * 3 + 2]) >
   }
   for (let i = 0; i < n; i++) wk[i] = Math.min(1, wk[i]);
   const rf = pushPull(ratio, wk, HW, HH, 3);
-  for (let i = 0; i < n; i++) { const l = lum(rf, i * 3); for (let k = 0; k < 3; k++) rf[i * 3 + k] = lerp(rf[i * 3 + k], l, 0.13); }
+  // Kopfhaut hat den Ton der Stirn, nicht den geröteter Wangen
+  const fh = [0, 0, 0];
+  let nf = 0;
+  for (let i = 0; i < n; i++) if (wk[i] > 0.1 && b.Z[i] && b.P[i * 3 + 1] > 0.9 && b.P[i * 3 + 2] > 3) { nf++; for (let k = 0; k < 3; k++) fh[k] += ratio[i * 3 + k]; }
+  const tone = nf > 150 ? fh.map((v) => v / lum(fh)) : null;
+  for (let i = 0; i < n; i++) { const l = lum(rf, i * 3); for (let k = 0; k < 3; k++) rf[i * 3 + k] = lerp(tone ? lerp(rf[i * 3 + k], l * tone[k], 0.75) : rf[i * 3 + k], l, 0.13); }
   const soft = [0, 1, 2].map((k) => { const c = new Float32Array(n); for (let i = 0; i < n; i++) c[i] = rf[i * 3 + k]; return boxBlur(boxBlur(c, HW, HH, 6), HW, HH, 6); });
   // 2) Hintergrund/Kleidung hinter den Haaren
   const bw = new Float32Array(n), er3 = dilate(er, HW, HH, 6), cov2 = dilate(cover, HW, HH, 3);

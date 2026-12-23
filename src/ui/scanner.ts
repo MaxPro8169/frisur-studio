@@ -8,6 +8,7 @@ import { $, h } from './dom';
 const TALK: Record<Phase, { t: string; s: string }> = {
   front: { t: 'Schau gerade in die Kamera', s: 'Kopf in den Rahmen, kurz stillhalten.' },
   hairline: { t: 'Streich die Haare aus der Stirn', s: 'Mit der Hand nach hinten halten, bis der Balken voll ist.' },
+  down: { t: 'Hände runter', s: 'Lass die Haare los und schau weiter in die Kamera.' },
   turn: { t: 'Dreh dich langsam im Kreis', s: 'Auf dem Drehstuhl, gleichmäßig ohne Pause, etwa 20 Sekunden.' },
   top: { t: 'Senk das Kinn zur Brust', s: 'So sieht die Kamera deinen Oberkopf.' },
   done: { t: 'Fertig', s: '' },
@@ -61,7 +62,7 @@ export function openScanner(tp: Template): Promise<Scan | null> {
       try {
         const s = await buildScan(keys, tp, (t, f) => { txt.textContent = t; bar.style.width = `${Math.max(4, f * 100)}%`; pct.textContent = `${Math.round(f * 100)} %`; });
         close(s);
-      } catch (e) { console.error(e); choose(e instanceof Error && /Gesicht/.test(e.message) ? 'Auf den Bildern war kein Gesicht zu erkennen. Versuch es mit mehr Licht und schau am Anfang gerade in die Kamera.' : 'Der Scan konnte nicht berechnet werden. Bitte noch einmal versuchen.'); }
+      } catch (e) { console.error(e); choose(e instanceof Error && /Masken/.test(e.message) ? 'Dein Gerät konnte Haare und Haut nicht trennen. Schließe andere Apps und Tabs und versuch es noch einmal.' : e instanceof Error && /Gesicht/.test(e.message) ? 'Auf den Bildern war kein Gesicht zu erkennen. Versuch es mit mehr Licht und schau am Anfang gerade in die Kamera.' : 'Der Scan konnte nicht berechnet werden. Bitte noch einmal versuchen.'); }
     };
 
     const live = async (mode: Mode, facing: 'user' | 'environment' = 'user') => {
@@ -187,7 +188,7 @@ function paint(c: HTMLCanvasElement, s: Status, mode: Mode, mirror: boolean) {
   const cy = H * 0.41, ry = Math.min(H * 0.3, w * 0.52), rx = ry * 0.76;
   g.fillStyle = 'rgba(12,16,19,.42)';
   g.beginPath(); g.rect(0, 0, w, H); g.ellipse(w / 2, cy, rx, ry, 0, 0, Math.PI * 2, true); g.fill();
-  if (s.phase === 'front' || s.phase === 'top' || s.phase === 'hairline') {
+  if (s.phase === 'front' || s.phase === 'top' || s.phase === 'hairline' || s.phase === 'down') {
     g.lineWidth = 5; g.strokeStyle = 'rgba(255,255,255,.85)';
     g.beginPath(); g.ellipse(w / 2, cy, rx, ry, 0, 0, Math.PI * 2); g.stroke();
     g.strokeStyle = '#43c485'; g.lineWidth = 7;

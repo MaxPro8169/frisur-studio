@@ -11,7 +11,7 @@ import { Hairline, HairParams } from './hair/params';
 import { Grower } from './hair/pool';
 import { COLORS, styleBy, STYLES } from './hair/styles';
 import { Frame, HW } from './photo/frame';
-import { headOf, Scan } from './scan/build';
+import { headOf, rebuildScan, Scan, VERSION } from './scan/build';
 import { loadDemo } from './scan/demo';
 import { dropScan, loadScan, loadThumb, prefs, saveScan, saveThumb } from './store';
 import { FADE, openCard } from './ui/card';
@@ -162,7 +162,7 @@ async function start() {
       let url = thumbs.get(id);
       if (!url) {
         try {
-          const f = viewer.nearest(styleBy(id)?.view ?? 20), key = `${scan.id}:3:${id}`;
+          const f = viewer.nearest(styleBy(id)?.view ?? 20), key = `${scan.id}:4:${id}`;
           let b = scan.demo ? null : await loadThumb(key);
           if (!b) {
             let c: HTMLCanvasElement;
@@ -282,7 +282,12 @@ async function start() {
   });
   if (import.meta.env.DEV || location.search.includes('test')) Object.assign(window, { fs: { use, viewer, tp, get state() { return { scan, head, line, face, hair, verdicts, P, cur }; } } });
 
-  await use((await loadScan()) ?? (await loadDemo(tp)));
+  let old = await loadScan();
+  if (old && (old.v ?? 1) < VERSION) {
+    // Frühere Scans hatten auf iPad und iPhone oft leere Masken: aus den gespeicherten Fotos neu berechnen
+    try { old = await rebuildScan(old, tp, (_, f) => busy(`Dein Scan wird verbessert: ${Math.round(f * 100)} %`)); await saveScan(old).catch(console.error); } catch (e) { console.error(e); }
+  }
+  await use(old ?? (await loadDemo(tp)));
   booted = true;
 }
 start().catch((e) => { console.error(e); busy('Die App konnte nicht geladen werden. Prüfe deine Internetverbindung und lade die Seite neu.'); });
