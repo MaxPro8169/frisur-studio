@@ -1,19 +1,22 @@
 import type { Template } from '../core/head';
 import { makeCanvas } from '../core/pic';
 import { buildScan, Scan } from '../scan/build';
+import type { Frame } from '../photo/frame';
 import { BINS, Key, Mode, Phase, Session, Status } from '../scan/session';
-import { detectImage, detectVideo, faceVideo } from '../vision/models';
+import { detectImage, detectVideo, faceVideo, segmenter } from '../vision/models';
 import { $, h } from './dom';
+import { Ring } from './ring';
 
 const TALK: Record<Phase, { t: string; s: string }> = {
-  front: { t: 'Schau gerade in die Kamera', s: 'Kopf in den Rahmen, kurz stillhalten.' },
-  hairline: { t: 'Streich die Haare aus der Stirn', s: 'Mit der Hand nach hinten halten, bis der Balken voll ist.' },
+  front: { t: 'Schau gerade in die Kamera', s: 'Sobald alles passt, geht es von allein los.' },
+  hairline: { t: 'Streich die Haare aus der Stirn', s: 'Halt sie hinten fest, bis der Rahmen grün ist.' },
   down: { t: 'Hände runter', s: 'Lass die Haare los und schau weiter in die Kamera.' },
-  turn: { t: 'Dreh dich langsam im Kreis', s: 'Auf dem Drehstuhl, gleichmäßig ohne Pause, etwa 20 Sekunden.' },
+  turn: { t: 'Dreh dich langsam im Kreis', s: 'Auf dem Drehstuhl, gleichmäßig, etwa 20 Sekunden. Ich sage dir Bescheid.' },
   top: { t: 'Senk das Kinn zur Brust', s: 'So sieht die Kamera deinen Oberkopf.' },
-  done: { t: 'Fertig', s: '' },
+  done: { t: 'Geschafft', s: '' },
 };
 const TURN_QUICK = { t: 'Dreh den Kopf weit nach links und rechts', s: 'Langsam, bis beide Seiten grün sind.' };
+const STEPS: { p: Phase[]; t: string }[] = [{ p: ['front'], t: 'Blick' }, { p: ['hairline', 'down'], t: 'Stirn' }, { p: ['turn'], t: 'Drehen' }, { p: ['top'], t: 'Oberkopf' }];
 
 let ctx: AudioContext | null = null;
 function beep(f: number, d = 0.09, w = 0) {
@@ -44,6 +47,8 @@ export function openScanner(tp: Template): Promise<Scan | null> {
 
     const choose = (msg?: string) => {
       stop(); stop = () => {};
+      // Modelle schon laden, während gelesen wird
+      void faceVideo().then(() => segmenter()).catch(() => undefined);
       const opt = (t: string, s: string, f: () => void, best = false) => h('button', { class: 'opt' + (best ? ' best' : ''), onclick: f }, h('strong', {}, t), h('span', {}, s));
       show(head('Kopf scannen'), h('div', { class: 'dbody' },
         msg ? h('p', { class: 'warn', role: 'alert' }, msg) : null,
@@ -57,10 +62,25 @@ export function openScanner(tp: Template): Promise<Scan | null> {
 
     const work = async (keys: Key[]) => {
       stop(); stop = () => {};
-      const bar = h('i', { class: 'pole' }), txt = h('p', {}, 'Einen Moment …'), pct = h('strong', {}, '0 %');
-      show(h('div', { class: 'work' }, h('h2', {}, 'Dein Kopf wird aufgebaut'), h('div', { class: 'track' }, bar), pct, txt));
+      const bar = h('i', { class: 'pole' }), txt = h('p', {}, 'Einen Moment …'), pct = h('strong', {}, '0 %'), pic = h('div', { class: 'dev' });
+      show(h('div', { class: 'work' }, pic, h('h2', {}, 'Dein Kopf wird aufgebaut'), h('div', { class: 'track' }, bar), h('div', { class: 'row' }, pct, txt)));
+      // Die Fotos erscheinen, sobald sie fertig entwickelt sind: einmal von vorn bis nach hinten
+      let yaw = -1, at = 0;
+      const put = async (b: Blob, cls: string) => {
+        const u = URL.createObjectURL(b), im = h('img', { src: u, alt: '', class: cls });
+        await im.decode().catch(() => undefined);
+        pic.append(im);
+        setTimeout(() => { while (pic.childElementCount > 1 && pic.firstElementChild !== im) pic.firstElementChild!.remove(); URL.revokeObjectURL(u); }, 420);
+      };
+      const first = keys.filter((k) => k.lm).sort((a, b) => Math.abs(a.turn) - Math.abs(b.turn))[0];
+      if (first) void put(first.pic.blob, 'raw');
+      const peek = (f?: Frame) => {
+        if (!f || f.role !== 'turn' || f.yaw < yaw || performance.now() - at < 260) return;
+        yaw = f.yaw; at = performance.now();
+        void put(f.photo.blob, '');
+      };
       try {
-        const s = await buildScan(keys, tp, (t, f) => { txt.textContent = t; bar.style.width = `${Math.max(4, f * 100)}%`; pct.textContent = `${Math.round(f * 100)} %`; });
+        const s = await buildScan(keys, tp, (t, f, fr) => { txt.textContent = t; bar.style.width = `${Math.max(4, f * 100)}%`; pct.textContent = `${Math.round(f * 100)} %`; peek(fr); });
         close(s);
       } catch (e) { console.error(e); choose(e instanceof Error && /Masken/.test(e.message) ? 'Dein Gerät konnte Haare und Haut nicht trennen. Schließe andere Apps und Tabs und versuch es noch einmal.' : e instanceof Error && /Gesicht/.test(e.message) ? 'Auf den Bildern war kein Gesicht zu erkennen. Versuch es mit mehr Licht und schau am Anfang gerade in die Kamera.' : 'Der Scan konnte nicht berechnet werden. Bitte noch einmal versuchen.'); }
     };
@@ -70,14 +90,18 @@ export function openScanner(tp: Template): Promise<Scan | null> {
       ctx ??= AC ? new AC() : null; void ctx?.resume();
       let voice = true;
       say(' ', true); // iOS: Stimme durch Fingertipp freischalten
-      const v = h('video', { playsInline: true, muted: true, autoplay: true, class: facing === 'user' ? 'mir' : '' }), ring = h('canvas', { class: 'ring' });
-      const big = h('h2', {}, 'Kamera startet …'), small = h('p', {}, 'Bitte den Zugriff erlauben.'), hint = h('p', { class: 'hint', role: 'status' }), bar = h('i', { class: 'pole' });
-      const skip = h('button', { class: 'btn', hidden: true, onclick: () => ses?.skip() }, 'Überspringen'), fin = h('button', { class: 'btn pri', hidden: true, onclick: () => ses?.go('done') }, 'Fertig');
-      show(h('div', { class: 'live' }, v, ring, h('div', { class: 'ltop' }, h('button', { class: 'btn', onclick: () => choose() }, 'Abbrechen'), h('button', { class: 'btn', 'aria-pressed': 'true', onclick: (e: Event) => { voice = !voice; (e.currentTarget as HTMLElement).textContent = voice ? 'Ton an' : 'Ton aus'; if (!voice) speechSynthesis?.cancel(); } }, 'Ton an'), h('button', { class: 'btn', onclick: () => void live(mode, facing === 'user' ? 'environment' : 'user') }, 'Kamera wechseln')),
-        h('div', { class: 'lbot' }, hint, big, small, h('div', { class: 'track' }, bar), h('div', { class: 'row' }, skip, fin))));
+      const mirror = facing === 'user', plan = STEPS.filter((x) => mode === 'rundum' || mode === 'schnell' || x.p[0] !== 'hairline');
+      const v = h('video', { playsInline: true, muted: true, autoplay: true, class: mirror ? 'mir' : '' }), view = h('canvas', { class: 'ring' }), ring = new Ring(view, mode, mirror, () => { const o = view.getBoundingClientRect(); return [steps.getBoundingClientRect().bottom - o.top + 6, (hint.textContent ? hint : checks.hidden ? big : checks).getBoundingClientRect().top - o.top - 8]; });
+      const big = h('h2', {}, 'Kamera startet …'), small = h('p', {}, 'Bitte den Zugriff erlauben.'), hint = h('p', { class: 'hint', role: 'status' });
+      const dots = plan.map((x) => h('li', {}, h('i', {}, h('b', {})), x.t)), steps = h('ol', { class: 'steps' }, ...dots);
+      const chk = ['Licht', 'Abstand', 'Mitte', 'Blick'].map((t) => h('span', {}, t)), checks = h('div', { class: 'chk', hidden: true }, ...chk);
+      const skip = h('button', { class: 'btn', hidden: true, onclick: () => ses?.skip() }, 'Überspringen'), fin = h('button', { class: 'btn', hidden: true, onclick: () => ses?.go('done') }, 'Reicht so');
+      show(h('div', { class: 'live' }, v, view, h('div', { class: 'ltop' },
+        h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => choose() }, 'Abbrechen'), h('button', { class: 'btn', 'aria-pressed': 'true', onclick: (e: Event) => { voice = !voice; const b = e.currentTarget as HTMLElement; b.textContent = voice ? 'Ton an' : 'Ton aus'; b.setAttribute('aria-pressed', String(voice)); if (!voice) speechSynthesis?.cancel(); } }, 'Ton an'), h('button', { class: 'btn', onclick: () => void live(mode, mirror ? 'environment' : 'user') }, 'Andere Kamera')), steps),
+        h('div', { class: 'lbot' }, hint, checks, big, small, h('div', { class: 'row' }, skip, fin))));
       stop();
       let on = true, st: MediaStream | null = null, ses: Session | null = null, lock: { release(): Promise<void> } | null = null;
-      stop = () => { on = false; st?.getTracks().forEach((t) => t.stop()); if ('speechSynthesis' in window) speechSynthesis.cancel(); void lock?.release().catch(() => undefined); };
+      stop = () => { on = false; ring.stop(); st?.getTracks().forEach((t) => t.stop()); if ('speechSynthesis' in window) speechSynthesis.cancel(); void lock?.release().catch(() => undefined); };
       try {
         if (!navigator.mediaDevices?.getUserMedia) throw new DOMException('', 'NotFoundError');
         st = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: facing, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } } });
@@ -90,7 +114,7 @@ export function openScanner(tp: Template): Promise<Scan | null> {
         if (on) choose(n === 'NotAllowedError' ? 'Die Kamera ist gesperrt. Erlaube sie in den Einstellungen des Browsers für diese Seite und versuch es noch einmal.' : n === 'NotReadableError' ? 'Die Kamera wird gerade von einer anderen App benutzt.' : 'Es wurde keine Kamera gefunden. Du kannst stattdessen ein Video oder Fotos hochladen.');
         return;
       }
-      small.textContent = 'Gesichtserkennung wird geladen (beim ersten Mal rund 15 MB).';
+      big.textContent = 'Gleich geht es los'; small.textContent = 'Die Gesichtserkennung wird geladen. Beim ersten Mal sind das rund 15 MB.';
       try { await faceVideo(); } catch (e) { console.error(e); if (on) choose('Die Gesichtserkennung konnte nicht geladen werden. Prüfe deine Internetverbindung.'); return; }
       if (!on) return;
       ses = new Session(mode, tp);
@@ -110,16 +134,27 @@ export function openScanner(tp: Template): Promise<Scan | null> {
             big.textContent = k.t; small.textContent = k.s;
             say(k.t + '. ' + k.s, voice);
             skip.hidden = !(ph === 'hairline' || ph === 'top');
+            checks.hidden = ph !== 'front';
+          }
+          ring.s = s;
+          const now = performance.now(), part = ph === 'turn' && mode === 'schnell' ? Math.min(1, s.coverage * 3) : s.progress, cur = plan.findIndex((x) => x.p.includes(s.phase));
+          dots.forEach((d, i) => { const f = s.phase === 'done' || i < cur ? 1 : i > cur ? 0 : s.phase === 'hairline' ? part * 0.7 : s.phase === 'down' ? 0.7 + part * 0.3 : part; (d.firstElementChild!.firstElementChild as HTMLElement).style.width = `${Math.round(f * 100)}%`; d.className = i === cur ? 'now' : f === 1 ? 'ok' : ''; });
+          if (ph === 'front') {
+            const c = s.check, word = !s.face ? ['Licht', 'Abstand', 'Mitte', 'Blick'] : [c.light < 0 ? 'Zu dunkel' : c.light > 0 ? 'Zu hell' : 'Licht', c.dist > 0 ? 'Weiter weg' : c.dist < 0 ? 'Näher ran' : 'Abstand', c.mid ? 'Mitte' : 'Zur Mitte', c.front ? 'Blick' : 'Geradeaus'], ok = [!c.light, !c.dist, c.mid, c.front];
+            chk.forEach((e, i) => { e.textContent = word[i]; e.className = !s.face ? '' : ok[i] ? 'ok' : 'no'; });
           }
           if (ph === 'turn') {
             fin.hidden = !(ses.usable && s.coverage > 0.12);
-            const q = Math.floor(s.coverage * 8);
-            if (q > mark) { mark = q; beep(520 + q * 40); if (q === 4 && mode === 'rundum') say('Die Hälfte ist geschafft', voice); }
+            const n = s.bins.filter(Boolean).length, q = Math.floor(part * 8);
+            small.textContent = mode === 'schnell' ? TURN_QUICK.s : n < 3 ? TALK.turn.s : `${n} von ${BINS} Ansichten`;
+            if (q > mark) {
+              mark = q; beep(520 + q * 40);
+              if (mode === 'rundum' && s.coverage < 0.9) { const w = { 2: 'Gut so, weiter', 4: 'Die Hälfte hast du', 6: 'Fast rum' }[q]; if (w) say(w, voice); }
+            }
           } else fin.hidden = true;
-          const now = performance.now();
-          if (s.hint && s.hint !== hint.textContent && now - hintT > 700) { hint.textContent = s.hint; hintT = now; if (ph === 'turn' && now - last > 3500) { last = now; say(s.hint, voice); } } else if (!s.hint && now - hintT > 900) hint.textContent = '';
-          bar.style.width = `${Math.round((ph === 'turn' && mode === 'schnell' ? Math.min(1, s.coverage * 3) : s.progress) * 100)}%`;
-          paint(ring, s, mode, facing === 'user');
+          // Hinweise stehen lassen, bis man sie lesen konnte; beim Drehen auch ansagen
+          const tip = ph === 'front' && s.face && s.hint !== 'Kurz stillhalten' ? '' : s.hint;
+          if (tip && tip !== hint.textContent && now - hintT > 700) { hint.textContent = tip; hintT = now; if (ph === 'turn' && now - last > 3500) { last = now; say(tip, voice); } } else if (!tip && now - hintT > 900) hint.textContent = '';
           if (s.phase === 'done') { beep(523, 0.12); beep(659, 0.12, 0.12); beep(784, 0.3, 0.24); say('Fertig. Du kannst wieder schauen.', voice); const r = await ses.result(); if (on) void work(r); return; }
         }
         requestAnimationFrame(() => void loop());
@@ -177,36 +212,4 @@ export function openScanner(tp: Template): Promise<Scan | null> {
     choose();
     dlg.showModal();
   });
-}
-
-/** Ring aus 48 Feldern: jedes Feld ein Blickwinkel */
-function paint(c: HTMLCanvasElement, s: Status, mode: Mode, mirror: boolean) {
-  const r = Math.min(2, devicePixelRatio || 1), w = c.clientWidth, H = c.clientHeight, g = c.getContext('2d')!;
-  if (c.width !== Math.round(w * r) || c.height !== Math.round(H * r)) { c.width = Math.round(w * r); c.height = Math.round(H * r); }
-  g.setTransform(r, 0, 0, r, 0, 0);
-  g.clearRect(0, 0, w, H);
-  const cy = H * 0.41, ry = Math.min(H * 0.3, w * 0.52), rx = ry * 0.76;
-  g.fillStyle = 'rgba(12,16,19,.42)';
-  g.beginPath(); g.rect(0, 0, w, H); g.ellipse(w / 2, cy, rx, ry, 0, 0, Math.PI * 2, true); g.fill();
-  if (s.phase === 'front' || s.phase === 'top' || s.phase === 'hairline' || s.phase === 'down') {
-    g.lineWidth = 5; g.strokeStyle = 'rgba(255,255,255,.85)';
-    g.beginPath(); g.ellipse(w / 2, cy, rx, ry, 0, 0, Math.PI * 2); g.stroke();
-    g.strokeStyle = '#43c485'; g.lineWidth = 7;
-    g.beginPath(); g.ellipse(w / 2, cy, rx, ry, 0, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * s.progress); g.stroke();
-    if (s.phase === 'hairline') { g.setLineDash([7, 7]); g.lineWidth = 3; g.strokeStyle = '#fff'; g.beginPath(); g.ellipse(w / 2, cy - ry * 0.16, rx * 0.62, ry * 0.45, 0, Math.PI * 1.17, Math.PI * 1.83); g.stroke(); g.setLineDash([]); }
-    return;
-  }
-  // Blick von oben: vorn = unten
-  const R0 = rx + 14, R1 = rx + 34, n = BINS;
-  for (let i = 0; i < n; i++) {
-    const deg = (i * 360) / n, a0 = Math.PI / 2 + (mirror ? 1 : -1) * ((deg * Math.PI) / 180), on = s.bins[i], side = deg > 180 ? 360 - deg : deg;
-    if (mode === 'schnell' && side > 80) continue;
-    g.save(); g.translate(w / 2, cy); g.scale(1, ry / rx); g.rotate(a0);
-    g.fillStyle = on ? '#43c485' : 'rgba(255,255,255,.5)';
-    const t = (Math.PI * R0) / n - 1.6;
-    g.beginPath(); g.roundRect(R0, -t, R1 - R0 - (on ? 0 : 8), t * 2, 2); g.fill();
-    g.restore();
-  }
-  const a = Math.PI / 2 + (mirror ? 1 : -1) * ((s.turn * Math.PI) / 180);
-  g.save(); g.translate(w / 2, cy); g.scale(1, ry / rx); g.fillStyle = '#fff'; g.beginPath(); g.arc(Math.cos(a) * (R0 - 9), Math.sin(a) * (R0 - 9), 6, 0, 7); g.fill(); g.restore();
 }

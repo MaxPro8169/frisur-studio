@@ -6,7 +6,10 @@ Scanne deinen Kopf rundum und probiere Frisuren auf deinen **echten Fotos** aus.
 
 ## Was die App kann
 
-- **Rundum-Scan** (Drehstuhl), Schnell-Scan (nur Kopf drehen), Video- oder Foto-Upload, mit Sprachansagen
+- **Rundum-Scan** (Drehstuhl), Schnell-Scan (nur Kopf drehen), Video- oder Foto-Upload, mit Sprachansagen und Live-Prüfung von Licht, Abstand, Mitte und Blick
+- **Studio-Fotos**: Person wird freigestellt, Belichtung rundum angeglichen, neutraler Hintergrund
+- Vorschaubilder aller Frisuren an einem künstlichen Kopf (`public/kopf`)
+- Nach dem ersten Start auch ohne Internet nutzbar
 - **Haaransatz messen:** im zweiten Schritt streichst du die Haare aus der Stirn
 - **Jetzige Frisur erkennen:** Struktur, Farbe, Längenbereich, Ansatz, mit Nahaufnahme deiner echten Haare
 - **57 Frisuren** auf deinem Kopf (Taper und Fades in jeder Höhe, Buzz Cuts von 1,5 bis 25 mm, Mullets, Wolf Cuts, Mod Cut), aus jedem gescannten Blickwinkel, mit Vorher/Nachher-Vergleich

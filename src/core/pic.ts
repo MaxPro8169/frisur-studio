@@ -25,6 +25,16 @@ export class Pic {
       return b;
     }));
   }
+  /** kleine Fassung, gehört dem Aufrufer */
+  async small(w: number, h: number): Promise<ImageBitmap> {
+    const b = await createImageBitmap(this.bmp ?? this.blob, { resizeWidth: w, resizeHeight: h, resizeQuality: 'medium' });
+    if (b.width === w) return b;
+    // ältere Safari-Versionen übergehen die Größenangabe
+    const c = makeCanvas(w, h);
+    c.getContext('2d')!.drawImage(b, 0, 0, w, h);
+    b.close();
+    return createImageBitmap(c);
+  }
   private touch() {
     const i = Pic.live.indexOf(this);
     if (i >= 0 && i < Pic.live.length - 1) { Pic.live.splice(i, 1); Pic.live.push(this); }

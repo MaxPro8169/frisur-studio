@@ -1,4 +1,5 @@
 import { FaceLandmarker, FilesetResolver, ImageSegmenter } from '@mediapipe/tasks-vision';
+import { Masks, SEG } from '../photo/base';
 
 const base = typeof location === 'undefined' ? '' : new URL(import.meta.env.BASE_URL, location.href).href;
 let files: ReturnType<typeof FilesetResolver.forVisionTasks> | null = null;
@@ -63,17 +64,6 @@ function pack(l?: { x: number; y: number; z: number }[]) {
   return o;
 }
 
-export const SEG = 256;
-/** Wahrscheinlichkeiten 0..255 im quadratischen Bildausschnitt (x,y,s in Fotopixeln) */
-export interface Masks {
-  x: number;
-  y: number;
-  s: number;
-  hair: Uint8Array;
-  skin: Uint8Array;
-  /** Kleidung und Sonstiges */
-  body: Uint8Array;
-}
 let sc: HTMLCanvasElement | null = null;
 export async function segment(src: CanvasImageSource, x: number, y: number, s: number): Promise<Masks> {
   const m = await segmenter();
@@ -95,8 +85,3 @@ export async function segment(src: CanvasImageSource, x: number, y: number, s: n
   c.forEach((q) => q.close());
   return { x, y, s, hair, skin, body };
 }
-export function sampleMask(m: Masks, a: Uint8Array, px: number, py: number): number {
-  const u = clampI(((px - m.x) / m.s) * SEG), v = clampI(((py - m.y) / m.s) * SEG);
-  return a[v * SEG + u] / 255;
-}
-const clampI = (v: number) => (v < 0 ? 0 : v > SEG - 1 ? SEG - 1 : v | 0);

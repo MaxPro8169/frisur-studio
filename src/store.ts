@@ -17,25 +17,31 @@ async function tx<T>(store: string, mode: IDBTransactionMode, f: (s: IDBObjectSt
     t.onerror = t.onabort = () => no(t.error ?? r.error);
   });
 }
-type Raw = Omit<Scan, 'frames'> & { frames: (Omit<Scan['frames'][number], 'photo' | 'plate'> & { photo: ArrayBuffer; plate: ArrayBuffer | null })[] };
+type Raw = Omit<Scan, 'frames'> & { frames: (Omit<Scan['frames'][number], 'photo' | 'plate' | 'raw'> & { photo: ArrayBuffer; plate: ArrayBuffer | null })[] };
 
 export async function saveScan(s: Scan): Promise<void> {
   // ArrayBuffer statt Blob: ältere Safari-Versionen speichern Blobs unzuverlässig
-  const frames = await Promise.all(s.frames.map(async (f) => ({ ...f, photo: await f.photo.blob.arrayBuffer(), plate: f.plate === f.photo ? null : await f.plate.blob.arrayBuffer() })));
+  const frames = await Promise.all(s.frames.map(async ({ raw: _, ...f }) => ({ ...f, photo: await f.photo.blob.arrayBuffer(), plate: f.plate === f.photo ? null : await f.plate.blob.arrayBuffer() })));
+  // Unbearbeitete Fotos getrennt ablegen: Sie werden nur gebraucht, wenn eine neue Fassung den Scan neu berechnet
+  const raw = await Promise.all(s.frames.map((f) => f.raw?.blob.arrayBuffer()));
   await tx('thumb', 'readwrite', (q) => q.clear());
   await tx('scan', 'readwrite', (q) => q.put({ ...s, frames } satisfies Raw, 'last'));
+  await tx('scan', 'readwrite', (q) => q.put({ id: s.id, raw }, 'raw'));
+}
+const pic = (b: ArrayBuffer) => new Pic(new Blob([b], { type: 'image/jpeg' }));
+/** die unbearbeiteten Fotos dazuholen */
+export async function withRaw(s: Scan): Promise<Scan> {
+  const r = await tx<{ id: string; raw: (ArrayBuffer | undefined)[] } | undefined>('scan', 'readonly', (q) => q.get('raw')).catch(() => undefined);
+  return r?.id === s.id ? { ...s, frames: s.frames.map((f, i) => ({ ...f, raw: r.raw[i] && pic(r.raw[i]) })) } : s;
 }
 export async function loadScan(): Promise<Scan | null> {
   try {
     const r = await tx<Raw | undefined>('scan', 'readonly', (q) => q.get('last'));
     if (!r) return null;
-    const pic = (b: ArrayBuffer) => new Pic(new Blob([b], { type: 'image/jpeg' }));
     return { ...r, frames: r.frames.map((f) => { const photo = pic(f.photo); return { ...f, photo, plate: f.plate ? pic(f.plate) : photo }; }) };
   } catch { return null; }
 }
 export async function dropScan() { await tx('scan', 'readwrite', (q) => q.clear()); await tx('thumb', 'readwrite', (q) => q.clear()); }
-export const saveThumb = (k: string, b: Blob) => b.arrayBuffer().then((a) => tx('thumb', 'readwrite', (q) => q.put(a, k))).catch(() => undefined);
-export const loadThumb = (k: string) => tx<ArrayBuffer | undefined>('thumb', 'readonly', (q) => q.get(k)).then((a) => (a ? new Blob([a], { type: 'image/jpeg' }) : null)).catch(() => null);
 
 export const prefs = {
   get<T>(k: string, d: T): T { try { const v = localStorage.getItem('fs2.' + k); return v === null ? d : (JSON.parse(v) as T); } catch { return d; } },

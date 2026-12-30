@@ -21,13 +21,13 @@
 <main>
   <section class="left" aria-label="Ansicht">
     <div class="stage" id="stage">
-      <canvas id="blur" width="22" height="28" aria-hidden="true"></canvas>
       <canvas id="view" aria-label="Dein Kopf mit der gewählten Frisur"></canvas>
       <div class="note" id="note" hidden></div>
       <div class="split" id="split" hidden><i></i><span>Vorher</span><span>Nachher</span></div>
       <div class="seg" role="group" aria-label="Vergleich">
         <button data-m="before">Vorher</button><button data-m="split">Teilen</button><button data-m="after" class="on">Nachher</button>
       </div>
+      <div class="ask" id="ask" role="status" hidden><span></span><div><button class="btn pri" id="askYes">Passt</button><button class="btn" id="askNo">Nochmal</button></div></div>
       <div class="busy" id="busy" hidden><b class="pole"></b><span></span></div>
     </div>
     <div class="comb" id="comb" role="slider" tabindex="0" aria-label="Kopf drehen" aria-valuemin="-180" aria-valuemax="180" aria-valuenow="0"><canvas></canvas></div>

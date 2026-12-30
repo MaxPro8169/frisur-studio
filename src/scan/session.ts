@@ -24,8 +24,13 @@ export interface Key {
   acc: number;
   t: number;
 }
+/** Live-Prüfung: -1 zu wenig, 0 gut, 1 zu viel */
+export interface Checks { light: number; dist: number; mid: boolean; front: boolean }
 export interface Status {
   phase: Phase;
+  check: Checks;
+  /** Gesicht im Kamerabild: Mitte und halbe Kopfhöhe in Pixeln */
+  at: { x: number; y: number; r: number } | null;
   yaw: number;
   turn: number;
   bins: boolean[];
@@ -64,6 +69,8 @@ export class Session {
   private best: { score: number; key: Promise<Key> } | null = null;
   private g = makeCanvas(A, A).getContext('2d', { willReadFrequently: true })!;
   private luma = 128;
+  private faceL = 128;
+  private check: Checks = { light: 0, dist: 0, mid: false, front: false };
 
   constructor(readonly mode: Mode, private tp: Template) {
     this.phase = mode === 'video' ? 'turn' : 'front';
@@ -192,6 +199,7 @@ export class Session {
     const c = P.map((p) => { const i = (clamp(Math.floor(((lm[p * 3 + 1] - y0) / (y1 - y0)) * 24), 0, 23) * 24 + clamp(Math.floor(((lm[p * 3] - x0) / (x1 - x0)) * 24), 0, 23)) * 4; return [d[i], d[i + 1], d[i + 2]]; }).sort((a, b) => a[1] - b[1]);
     // mittlere Hälfte: einzelne Punkte dürfen im Schatten oder unter Haaren liegen
     for (const q of c.slice(3, 8)) for (let k = 0; k < 3; k++) m[k] += q[k] / 5;
+    this.faceL = this.faceL * 0.8 + ((m[0] + m[1] + m[2]) / 3) * 0.2;
     const t = this.tone;
     if (!t || t.n < 4) { if (Math.abs(this.yaw) < 45) this.tone = t ? { c: t.c.map((v, k) => (v * t.n + m[k]) / (t.n + 1)), n: t.n + 1 } : { c: m, n: 1 }; return true; }
     const sum = (v: number[]) => v[0] + v[1] + v[2] + 1, L = sum(m) / sum(t.c), dc = Math.hypot(...m.map((v, k) => v / sum(m) - t.c[k] / sum(t.c)));
@@ -203,16 +211,28 @@ export class Session {
   private step(src: HTMLVideoElement | HTMLCanvasElement, w: number, h: number, lm: Float32Array | null, t: number, dt: number, score: number, speed: number, size: number, pitch: number, face: boolean): Status {
     const el = t - this.t0;
     let hint = '', prog = 0;
-    if (this.luma < 45) hint = 'Es ist zu dunkel – mehr Licht von vorn';
-    else if (size && (size * 34) / h > 1.05 && this.mode !== 'video') hint = 'Etwas weiter weg';
-    else if (size && (size * 34) / h < 0.3 && this.mode !== 'video') hint = 'Etwas näher ran';
+    const film = this.mode === 'video', rel = (size * 34) / h, b = this.box!, c = this.check;
+    if (face) {
+      c.light = this.faceL < 58 ? -1 : this.faceL > 238 ? 1 : 0;
+      // etwas Spielraum, damit die Anzeige nicht flackert
+      c.dist = rel > (c.dist > 0 ? 0.98 : 1.05) ? 1 : rel < (c.dist < 0 ? 0.37 : 0.33) ? -1 : 0;
+      const tol = c.mid ? 0.2 : 0.16;
+      c.mid = Math.abs(b.x - w / 2) < tol * Math.min(h, w * 1.4) && Math.abs(b.y - h * 0.44) < tol * 1.35 * h;
+      c.front = Math.abs(this.yaw) < 11;
+    } else if (this.phase === 'front') c.mid = c.front = false;
+    if (!film) {
+      if (this.luma < 28 || (face && c.light < 0)) hint = 'Zu dunkel, mehr Licht von vorn';
+      else if (face && c.dist > 0) hint = 'Etwas weiter weg';
+      else if (face && c.dist < 0) hint = 'Etwas näher ran';
+      else if (face && !c.mid && this.phase !== 'top') hint = 'Rück in die Mitte';
+    }
     switch (this.phase) {
       case 'front': {
-        const ok = face && Math.abs(this.yaw) < 11 && !hint && speed < 25;
+        const ok = face && c.front && !hint && speed < 25;
         this.hold = ok ? this.hold + dt : Math.max(0, this.hold - dt * 2);
         prog = clamp(this.hold / 1300);
         if (ok) { this.pitch0 = pitch; this.store(src, w, h, lm, score); }
-        if (!hint && !ok) hint = face ? 'Gerade in die Kamera schauen und stillhalten' : 'Gesicht in den Rahmen halten';
+        if (!hint && !ok) hint = !face ? 'Gesicht in den Rahmen halten' : c.front ? 'Kurz stillhalten' : 'Gerade in die Kamera schauen';
         if (prog >= 1) this.go(this.mode === 'rundum' || this.mode === 'schnell' ? 'hairline' : 'turn', t);
         break;
       }
@@ -236,8 +256,9 @@ export class Session {
         this.store(src, w, h, lm, score);
         prog = this.coverage();
         if (speed > 75 && this.mode !== 'video') hint = 'Langsamer drehen';
-        else if (!hint && this.closed && prog <= 0.8 && this.mode === 'rundum') hint = 'Noch eine Runde, die hellen Felder fehlen';
-        const need = this.mode === 'schnell' ? this.range() > 110 && this.sides() : this.closed && (prog > 0.8 || (prog > 0.5 && t - this.closedAt > 14000));
+        else if (!hint && this.closed && this.gap() > 2 && t - this.closedAt > 5000 && this.mode === 'rundum') hint = 'Noch ein Stück weiter, die hellen Felder fehlen';
+        // Erst aufhören, wenn nirgends mehr als zwei Felder nebeneinander fehlen, sonst springt das Bild dort beim Drehen
+        const need = this.mode === 'schnell' ? this.range() > 110 && this.sides() : this.closed && ((prog > 0.7 && this.gap() < 3) || (prog > 0.5 && t - this.closedAt > 16000));
         if (need && this.mode !== 'video') this.go('top', t);
         break;
       }
@@ -311,11 +332,17 @@ export class Session {
     for (const k of all) { const i = this.bin(k.turn), o = this.keys[i]; if (!o || k.score > o.score) { this.keys[i] = k; this.scores[i] = k.score; } }
   }
   private coverage() { return this.keys.filter(Boolean).length / BINS; }
+  /** längste Folge leerer Felder */
+  private gap() {
+    let m = 0;
+    for (let i = 0, n = 0; i < BINS * 2; i++) { n = this.keys[i % BINS] ? 0 : n + 1; m = Math.max(m, n); }
+    return m;
+  }
   private yaws() { return this.keys.filter((k): k is Key => !!k).map((k) => wrap(k.turn)); }
   private range() { const y = this.yaws(); return y.length ? Math.max(...y) - Math.min(...y) : 0; }
   private sides() { const y = this.yaws(); return Math.max(...y) > 52 && Math.min(...y) < -52; }
   private status(face: boolean, progress: number, hint: string): Status {
-    return { phase: this.phase, yaw: this.yaw, turn: this.turn, bins: this.keys.slice(0, BINS).map((k, i) => !!k || this.seen[i]), coverage: this.coverage(), face, progress, hint };
+    return { phase: this.phase, check: { ...this.check }, at: this.box && { ...this.box }, yaw: this.yaw, turn: this.turn, bins: this.keys.slice(0, BINS).map((k, i) => !!k || this.seen[i]), coverage: this.coverage(), face, progress, hint };
   }
   /** Genug für ein Ergebnis? */
   get usable() { return this.keys.filter((k) => k?.lm).length >= 1; }

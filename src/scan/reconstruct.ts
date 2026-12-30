@@ -1,7 +1,7 @@
 import { Cam, FRONT, focal, initPose, pnp, project, yawOf } from '../core/camera';
 import { fitHead, Head, normals, SkullParams, skullRadius, Template } from '../core/head';
 import { clamp, cross, dot, expRot, logRot, M3, median, mul3, mv3, norm, quantile, rotAxis, solve, T3, V3 } from '../core/math';
-import { Masks, sampleMask } from '../vision/models';
+import { Masks, sampleMask } from '../photo/base';
 
 /** Ein Foto des Scans */
 export interface Shot {

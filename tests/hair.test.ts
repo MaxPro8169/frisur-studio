@@ -18,7 +18,7 @@ test('Katalog: eindeutig, vollständig, mit Vorschaubild', () => {
   assert.equal(new Set(COLORS.map((s) => s.id)).size, COLORS.length);
   for (const s of STYLES) {
     assert.ok(s.ask.length > 10 && s.text.length > 10, s.id);
-    assert.ok(existsSync(new URL(`../public/demo/t/${s.id}.webp`, import.meta.url)), `Vorschau fehlt: ${s.id}`);
+    assert.ok(existsSync(new URL(`../public/kopf/${s.id}.webp`, import.meta.url)), `Vorschau fehlt: ${s.id}`);
     for (const v of Object.values(s.p)) if (typeof v === 'number') assert.ok(Number.isFinite(v));
   }
 });
@@ -85,7 +85,7 @@ test('Fade: Höhe und Länge des Verlaufs lassen sich verstellen', () => {
 });
 test('Kopfhaut: Stoppelschatten nur im Haarbereich, längere Haare decken mehr', () => {
   assert.ok(stubble(0.02) < 0.2 && stubble(0.3) > 0.4 && stubble(2) > 0.7);
-  const h = grow({ R: head.R, line, p: styleBy('buzz')!.p, density: 1, quality: 0.02 }), at = (az: number, el: number) => h.root[(Math.floor(((el + 90) / 180) * RH) * RW + (Math.round(((az + 180) / 360) * RW) % RW)) * 2];
+  const h = grow({ R: head.R, line, p: styleBy('buzz')!.p, density: 1, quality: 0.02 }), at = (az: number, el: number) => h.root![(Math.floor(((el + 90) / 180) * RH) * RW + (Math.round(((az + 180) / 360) * RW) % RW)) * 2];
   assert.ok(at(0, 60) > 100 && at(180, 0) > 100);
   assert.equal(at(0, lineAt(line, 0) - 8), 0);
 });

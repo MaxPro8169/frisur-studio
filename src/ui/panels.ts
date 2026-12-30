@@ -10,11 +10,11 @@ import { cm, h } from './dom';
 export interface Tune { line: number; density: number }
 export interface Paint { id: string; custom: string; gloss: number }
 
-export interface Row { id: string; name: string; v: Verdict | null; thumb: string | null; group: Style['group'] | 'own'; tag?: 'fade'; tag2?: Style['tag'] }
+export interface Row { id: string; name: string; v: Verdict | null; thumb: string; group: Style['group'] | 'own'; tag?: 'fade'; tag2?: Style['tag'] }
 export const FILTERS = ['Passt zu dir', 'Alle', 'Fades', 'Buzz Cut', 'Mullet & Wolf', 'Kurz', 'Mittel', 'Lang', 'Gemerkt'] as const;
 export type Filter = (typeof FILTERS)[number];
 
-export function stylesPanel(o: { rows: Row[]; filter: Filter; favs: string[]; cur: string; onFilter: (f: Filter) => void; onPick: (id: string) => void; watch: (el: HTMLElement, id: string) => void }): Node[] {
+export function stylesPanel(o: { rows: Row[]; filter: Filter; favs: string[]; cur: string; onFilter: (f: Filter) => void; onPick: (id: string) => void }): Node[] {
   const list = o.rows.filter((r) => {
     if (r.id === 'own') return o.filter !== 'Gemerkt';
     if (o.filter === 'Alle') return true;
@@ -28,10 +28,8 @@ export function stylesPanel(o: { rows: Row[]; filter: Filter; favs: string[]; cu
   const chips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Filter' }, ...FILTERS.map((f) => h('button', { 'aria-pressed': String(f === o.filter), onclick: () => o.onFilter(f) }, f)));
   const grid = h('div', { class: 'grid' }, ...list.map((r) => {
     const box = h('span', { class: 'th' }), label = r.v ? r.v.label : 'jetzt';
-    if (r.thumb) box.append(h('img', { src: r.thumb, alt: '', loading: 'lazy' }));
-    const b = h('button', { class: 'st', 'aria-pressed': String(r.id === o.cur), 'data-id': r.id, onclick: () => o.onPick(r.id) }, box, h('strong', {}, r.name), h('span', { class: 'vd ' + (r.v ? label.replace(' ', '-') : 'own') }, r.v ? `${label} · ${r.v.score}` : 'So siehst du heute aus'));
-    if (!r.thumb) o.watch(box, r.id);
-    return b;
+    box.append(h('img', { src: r.thumb, alt: '', decoding: 'async' }));
+    return h('button', { class: 'st', 'aria-pressed': String(r.id === o.cur), 'data-id': r.id, onclick: () => o.onPick(r.id) }, box, h('strong', {}, r.name), h('span', { class: 'vd ' + (r.v ? label.replace(' ', '-') : 'own') }, r.v ? `${label} · ${r.v.score}` : 'So siehst du heute aus'));
   }));
   const none = list.length ? null : h('p', { class: 'empty' }, o.filter === 'Gemerkt' ? 'Noch nichts gemerkt. Tippe unter dem Bild auf das Lesezeichen.' : 'Keine Treffer.');
   return [chips, none ?? grid];

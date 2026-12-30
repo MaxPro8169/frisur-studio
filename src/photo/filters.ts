@@ -1,53 +1,56 @@
 /** Bildfilter auf Float-Feldern (w×h, ein Kanal) */
 export function boxBlur(a: Float32Array, w: number, h: number, r: number): Float32Array {
-  const t = new Float32Array(a.length), o = new Float32Array(a.length);
+  const t = new Float32Array(a.length), o = new Float32Array(a.length), k = 1 / (2 * r + 1), w1 = w - 1, sum = new Float64Array(w);
   for (let y = 0; y < h; y++) {
-    let s = 0;
     const q = y * w;
-    for (let x = -r; x <= r; x++) s += a[q + (x < 0 ? 0 : x >= w ? w - 1 : x)];
+    let s = a[q] * (r + 1);
+    for (let x = 1; x <= r; x++) s += a[q + (x > w1 ? w1 : x)];
     for (let x = 0; x < w; x++) {
-      t[q + x] = s / (2 * r + 1);
-      s += a[q + Math.min(w - 1, x + r + 1)] - a[q + Math.max(0, x - r)];
+      t[q + x] = s * k;
+      s += a[q + (x + r + 1 > w1 ? w1 : x + r + 1)] - a[q + (x - r < 0 ? 0 : x - r)];
     }
   }
-  for (let x = 0; x < w; x++) {
-    let s = 0;
-    for (let y = -r; y <= r; y++) s += t[(y < 0 ? 0 : y >= h ? h - 1 : y) * w + x];
-    for (let y = 0; y < h; y++) {
-      o[y * w + x] = s / (2 * r + 1);
-      s += t[Math.min(h - 1, y + r + 1) * w + x] - t[Math.max(0, y - r) * w + x];
-    }
+  // senkrecht zeilenweise, damit der Speicher der Reihe nach gelesen wird
+  for (let x = 0; x < w; x++) sum[x] = t[x] * (r + 1);
+  for (let y = 1; y <= r; y++) { const q = Math.min(h - 1, y) * w; for (let x = 0; x < w; x++) sum[x] += t[q + x]; }
+  for (let y = 0; y < h; y++) {
+    const q = y * w, i = Math.min(h - 1, y + r + 1) * w, j = Math.max(0, y - r) * w;
+    for (let x = 0; x < w; x++) { o[q + x] = sum[x] * k; sum[x] += t[i + x] - t[j + x]; }
   }
   return o;
 }
 
 /** Maske an den Bildkanten ausrichten (Guided Filter) */
 export function guided(I: Float32Array, p: Float32Array, w: number, h: number, r: number, eps: number): Float32Array {
-  const mul = (a: Float32Array, b: Float32Array) => { const o = new Float32Array(a.length); for (let i = 0; i < o.length; i++) o[i] = a[i] * b[i]; return o; };
-  const mI = boxBlur(I, w, h, r), mp = boxBlur(p, w, h, r), cIp = boxBlur(mul(I, p), w, h, r), cII = boxBlur(mul(I, I), w, h, r);
-  const a = new Float32Array(I.length), b = new Float32Array(I.length);
-  for (let i = 0; i < a.length; i++) {
+  const n = I.length, ip = new Float32Array(n), ii = new Float32Array(n);
+  for (let i = 0; i < n; i++) { ip[i] = I[i] * p[i]; ii[i] = I[i] * I[i]; }
+  const mI = boxBlur(I, w, h, r), mp = boxBlur(p, w, h, r), cIp = boxBlur(ip, w, h, r), cII = boxBlur(ii, w, h, r), a = new Float32Array(n), b = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
     a[i] = (cIp[i] - mI[i] * mp[i]) / (cII[i] - mI[i] * mI[i] + eps);
     b[i] = mp[i] - a[i] * mI[i];
   }
   const ma = boxBlur(a, w, h, r), mb = boxBlur(b, w, h, r);
-  for (let i = 0; i < a.length; i++) { const v = ma[i] * I[i] + mb[i]; a[i] = v < 0 ? 0 : v > 1 ? 1 : v; }
+  for (let i = 0; i < n; i++) { const v = ma[i] * I[i] + mb[i]; a[i] = v < 0 ? 0 : v > 1 ? 1 : v; }
   return a;
 }
 
 /** Größter Wert in quadratischer Umgebung */
 export function dilate(a: Float32Array, w: number, h: number, r: number): Float32Array {
   const t = new Float32Array(a.length), o = new Float32Array(a.length);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    let m = 0;
-    for (let k = Math.max(0, x - r); k <= Math.min(w - 1, x + r); k++) if (a[y * w + k] > m) m = a[y * w + k];
-    t[y * w + x] = m;
-  }
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    let m = 0;
-    for (let k = Math.max(0, y - r); k <= Math.min(h - 1, y + r); k++) if (t[k * w + x] > m) m = t[k * w + x];
-    o[y * w + x] = m;
-  }
+  // van Herk: Aufwand unabhängig vom Radius
+  const run = (src: Float32Array, dst: Float32Array, off: number, step: number, n: number) => {
+    const k = 2 * r + 1, f = F, g = B;
+    for (let i = 0; i < n; i++) { const v = src[off + i * step]; f[i] = i % k && f[i - 1] > v ? f[i - 1] : v; }
+    for (let i = n - 1; i >= 0; i--) { const v = src[off + i * step]; g[i] = (i + 1) % k && i < n - 1 && g[i + 1] > v ? g[i + 1] : v; }
+    for (let i = 0; i < n; i++) {
+      const p = i - r, q = i + r > n - 1 ? n - 1 : i + r;
+      // am Rand liegt das Fenster in nur einem Block
+      dst[off + i * step] = p < 0 ? f[q] : ((p / k) | 0) === ((q / k) | 0) ? g[p] : g[p] > f[q] ? g[p] : f[q];
+    }
+  };
+  const F = new Float32Array(Math.max(w, h)), B = new Float32Array(Math.max(w, h));
+  for (let y = 0; y < h; y++) run(a, t, y * w, 1, w);
+  for (let x = 0; x < w; x++) run(t, o, x, w, h);
   return o;
 }
 

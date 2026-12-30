@@ -58,18 +58,18 @@ void main() {
   vec3 e = normalize(p), N = normalize(uR * e);
   vec3 Lh = uL * uR; // Licht in Kopfkoordinaten (R^T · L)
   float tau = march(p, Lh, .32), ao = march(p, normalize(e + vec3(0., .25, 0.)), .3);
-  float sh = max(.25, uSH.x + dot(uSH.yzw, normalize(N + .35 * (V - T * dot(V, T)))));
+  float sh = max(.42, uSH.x + dot(uSH.yzw, normalize(N + .35 * (V - T * dot(V, T)))));
   float lock = mix(1., .35 + .65 * aAtt.w, uMix.w * smoothstep(.05, .5, aAtt.z));
-  float open = exp(-ao * .62) * lock, lit = exp(-tau * .7) * lock;
+  float open = (.22 + .78 * exp(-ao * .62)) * lock, lit = exp(-tau * .7) * lock;
   float tl = dot(T, uL), sTL = sqrt(max(0., 1. - tl * tl)), wrap = clamp(dot(N, uL) * .6 + .5, 0., 1.);
-  float amb = sh * (.12 + .88 * open), key = lit * sTL * wrap;
+  float amb = sh * (.2 + .8 * open), key = lit * sTL * wrap;
   float rs = aAtt.x, rl = aAtt.y, t = aAtt.z;
   // Farbe: Haar für Haar leicht verschieden, Strähnen als Ganzes auch
   float streak = smoothstep(1. - uMix.y, 1.02 - uMix.y * .6, fract(rl * 7.31 + rs * .35)) * step(.001, uMix.y);
   vec3 alb = mix(uCol, uTip, clamp(uMix.x * smoothstep(.15, .95, t + (rl - .5) * .35) + streak * .75, 0., 1.));
   alb *= (.62 + .7 * rs) * (.78 + .44 * rl);
   // Tiefer im Haar streut Licht mehrfach: satter und dunkler
-  vec3 deep = pow(max(alb, 1e-4), vec3(1. + .35 * (1. - open)));
+  vec3 deep = pow(max(alb, 1e-4), vec3(1. + .24 * (1. - open)));
   vec3 H = normalize(uL + V);
   vec3 T1 = normalize(T + N * (-.09 + (rs - .5) * .12)), T2 = normalize(T + N * (.13 + (rs - .5) * .2));
   float h1 = dot(T1, H), h2 = dot(T2, H);
@@ -156,12 +156,14 @@ export class Stage {
   private hairP: Prog; private headP: Prog; private depthP: Prog; private copyP: Prog; private finP: Prog;
   private quad: WebGLVertexArrayObject;
   private headVao: WebGLVertexArrayObject | null = null; private headN = 0;
-  private hairVao: WebGLVertexArrayObject | null = null; private hair: { first: Uint32Array; strands: number } | null = null;
-  private bufs: { head: WebGLBuffer[]; hair: WebGLBuffer[] } = { head: [], hair: [] };
+  /** Haare liegen in Teilen vor; jeder Teil ist eine gleichmäßige Stichprobe */
+  private hair: { vao: WebGLVertexArrayObject; bufs: WebGLBuffer[]; first: Uint32Array; strands: number }[] = [];
+  private parts = 1;
+  private headBufs: WebGLBuffer[] = [];
   private grid: WebGLTexture; private root: WebGLTexture;
   private tint: V3 = [1, 1, 1];
   private tmp: { f: WebGLFramebuffer; t: WebGLTexture }; private acc: { f: WebGLFramebuffer; t: WebGLTexture }; private shade: { f: WebGLFramebuffer; t: WebGLTexture };
-  private tex = new Map<object, WebGLTexture>();
+  private tex = new Map<object, WebGLTexture>(); private masks = new Map<object, WebGLTexture>();
   private n = 0;
   private sig = '';
   private shift = 0;
@@ -235,7 +237,7 @@ export class Stage {
 
   setHead(h: Head) {
     const gl = this.gl;
-    this.bufs.head.forEach((b) => gl.deleteBuffer(b));
+    this.headBufs.forEach((b) => gl.deleteBuffer(b));
     if (this.headVao) gl.deleteVertexArray(this.headVao);
     this.headVao = gl.createVertexArray();
     gl.bindVertexArray(this.headVao);
@@ -248,7 +250,7 @@ export class Stage {
       return b;
     };
     const i = gl.createBuffer()!;
-    this.bufs.head = [mk(h.V, 0), mk(h.N, 1), i];
+    this.headBufs = [mk(h.V, 0), mk(h.N, 1), i];
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, i);
     // Schultern der Vorlage weglassen: dort zählt das Foto
     const F: number[] = [];
@@ -259,32 +261,17 @@ export class Stage {
     this.sig = '';
   }
 
-  setHair(h: Hair) {
+  /** Neue Frisur: `list` sind die schon fertigen Teile von insgesamt `parts` */
+  setHair(list: Hair[], parts = list.length) {
     const gl = this.gl;
-    this.bufs.hair.forEach((b) => gl.deleteBuffer(b));
-    if (this.hairVao) gl.deleteVertexArray(this.hairVao);
-    this.hairVao = gl.createVertexArray();
-    gl.bindVertexArray(this.hairVao);
-    // Ein Punkt Polster vorn und hinten, damit Vorgänger/Nachfolger als Attribute lesbar sind
-    const P = new Float32Array(h.pos.length + 8);
-    P.set(h.pos, 4);
-    P[3] = 1e6;
-    P[P.length - 1] = -1;
-    const b = gl.createBuffer()!, a = gl.createBuffer()!, i = gl.createBuffer()!;
-    gl.bindBuffer(gl.ARRAY_BUFFER, b);
-    gl.bufferData(gl.ARRAY_BUFFER, P, gl.STATIC_DRAW);
-    for (let k = 0; k < 3; k++) { gl.enableVertexAttribArray(k); gl.vertexAttribPointer(k, 4, gl.FLOAT, false, 16, k * 16); }
-    gl.bindBuffer(gl.ARRAY_BUFFER, a);
-    gl.bufferData(gl.ARRAY_BUFFER, h.att, gl.STATIC_DRAW);
-    gl.enableVertexAttribArray(3);
-    gl.vertexAttribPointer(3, 4, gl.UNSIGNED_BYTE, true, 4, 0);
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, i);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, h.idx, gl.STATIC_DRAW);
-    gl.bindVertexArray(null);
-    this.bufs.hair = [b, a, i];
-    this.hair = { first: h.first, strands: h.strands };
+    for (const c of this.hair) { c.bufs.forEach((b) => gl.deleteBuffer(b)); gl.deleteVertexArray(c.vao); }
+    this.hair = [];
+    this.parts = parts;
+    for (const h of list) this.addHair(h);
+    const h = list.find((q) => q.grid && q.root)!;
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.activeTexture(gl.TEXTURE7);
     gl.bindTexture(gl.TEXTURE_3D, this.grid);
     gl.texImage3D(gl.TEXTURE_3D, 0, gl.R8, G.nx, G.ny, G.nz, 0, gl.RED, gl.UNSIGNED_BYTE, h.grid);
     gl.bindTexture(gl.TEXTURE_2D, this.root);
@@ -293,17 +280,38 @@ export class Stage {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
     this.sig = '';
   }
+  /** Weiterer Teil derselben Frisur: das laufende Bild wird einfach dichter und feiner */
+  addHair(h: Hair) {
+    const gl = this.gl, vao = gl.createVertexArray()!;
+    gl.bindVertexArray(vao);
+    // Ein Punkt Polster vorn und hinten, damit Vorgänger/Nachfolger als Attribute lesbar sind
+    const b = gl.createBuffer()!, a = gl.createBuffer()!, i = gl.createBuffer()!;
+    gl.bindBuffer(gl.ARRAY_BUFFER, b);
+    gl.bufferData(gl.ARRAY_BUFFER, h.pos.byteLength + 32, gl.STATIC_DRAW);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Float32Array([0, 0, 0, 1e6]));
+    gl.bufferSubData(gl.ARRAY_BUFFER, 16, h.pos);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 16 + h.pos.byteLength, new Float32Array([0, 0, 0, -1]));
+    for (let k = 0; k < 3; k++) { gl.enableVertexAttribArray(k); gl.vertexAttribPointer(k, 4, gl.FLOAT, false, 16, k * 16); }
+    gl.bindBuffer(gl.ARRAY_BUFFER, a);
+    gl.bufferData(gl.ARRAY_BUFFER, h.att, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(3);
+    gl.vertexAttribPointer(3, 4, gl.UNSIGNED_BYTE, true, 4, 0);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, i);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, h.idx, gl.STATIC_DRAW);
+    gl.bindVertexArray(null);
+    this.hair.push({ vao, bufs: [b, a, i], first: h.first, strands: h.strands });
+  }
 
-  private image(key: object, make: () => void): WebGLTexture {
-    let t = this.tex.get(key);
+  private image(store: Map<object, WebGLTexture>, max: number, key: object, make: () => void): WebGLTexture {
+    let t = store.get(key);
     const gl = this.gl;
-    if (t) { this.tex.delete(key); this.tex.set(key, t); return t; }
-    if (this.tex.size > 16) { const [k, v] = this.tex.entries().next().value!; gl.deleteTexture(v); this.tex.delete(k); }
+    if (t) { store.delete(key); store.set(key, t); return t; }
+    if (store.size >= max) { const [k, v] = store.entries().next().value!; gl.deleteTexture(v); store.delete(k); }
     t = gl.createTexture()!;
     gl.bindTexture(gl.TEXTURE_2D, t);
     make();
     this.params(gl.LINEAR);
-    this.tex.set(key, t);
+    store.set(key, t);
     return t;
   }
   private picTex(p: Pic): WebGLTexture | null {
@@ -311,12 +319,33 @@ export class Stage {
     const gl = this.gl;
     gl.activeTexture(gl.TEXTURE7);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-    return this.image(p, () => gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, p.now!));
+    return this.image(this.tex, 10, p, () => gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, p.now!));
   }
+  /** Kleine Fassung eines Fotos: liegt dauerhaft im Grafikspeicher, damit das Drehen nie auf ein Bild wartet */
+  private small = new Map<Pic, WebGLTexture>();
+  hasSmall(p: Pic) { return this.small.has(p); }
+  async preload(p: Pic) {
+    if (this.small.has(p)) return;
+    const b = await p.small(HW, HH), gl = this.gl;
+    if (this.small.has(p) || gl.isContextLost()) { b.close(); return; }
+    const t = gl.createTexture()!;
+    gl.activeTexture(gl.TEXTURE7);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, b);
+    this.params(gl.LINEAR);
+    b.close();
+    this.small.set(p, t);
+  }
+  dropSmall() { for (const t of this.small.values()) this.gl.deleteTexture(t); this.small.clear(); }
+  /** Bild liegt bereit (scharf oder klein) */
+  has(f: Frame, split: number) { return (split >= 1 || this.any(f.plate)) && (split <= 0 || this.any(f.photo)); }
+  sharp(f: Frame, split: number) { return (split >= 1 || this.tex.has(f.plate) || !!f.plate.now) && (split <= 0 || this.tex.has(f.photo) || !!f.photo.now); }
+  private any(p: Pic) { return this.tex.has(p) || !!p.now || this.small.has(p); }
   private maskTex(f: Frame) {
     const gl = this.gl;
     gl.activeTexture(gl.TEXTURE7);
-    return this.image(f.body, () => {
+    return this.image(this.masks, 60, f.body, () => {
       const d = new Uint8Array(HW * HH);
       for (let y = 0; y < HH; y++) for (let x = 0; x < HW; x++) d[(HH - 1 - y) * HW + x] = Math.min(255, f.body[y * HW + x] + (y > HH * 0.62 ? f.skin[y * HW + x] : 0));
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
@@ -339,11 +368,11 @@ export class Stage {
   }
 
   /** Bilder einer Ansicht vorab entpacken */
-  async load(f: Frame) { await Promise.all([f.photo.get(), f.plate.get()]); }
+  async load(f: Frame, split = 0.5) { await Promise.all([split > 0 ? f.photo.get() : null, split < 1 ? f.plate.get() : null]); }
   /** Zeichnet (oder verfeinert) eine Ansicht; gibt die Zahl der bisher gemittelten Durchgänge zurück */
   draw(f: Frame, light: Light, look: Look, o: DrawOpts): number {
     const gl = this.gl;
-    if (!this.hair || !this.headVao || gl.isContextLost()) return 0;
+    if (!this.hair.length || !this.headVao || gl.isContextLost()) return 0;
     const sig = JSON.stringify([f.yaw, f.role, look, light.key, o.exposure]);
     const L = light.dir, ex = look.own ? 1 : Math.min(1.35, Math.max(0.6, light.skin[1] / 0.38));
     // Haarfarbe im Verhältnis zur Haut: so dunkeln Wurzeln die Kopfhaut ab
@@ -371,9 +400,9 @@ export class Stage {
       gl.bindVertexArray(this.headVao);
       gl.drawElements(gl.TRIANGLES, this.headN, gl.UNSIGNED_SHORT, 0);
     }
-    const mask = this.maskTex(f), z0 = f.cam.t[2], pxcm = f.cam.f / z0, N = this.hair.strands;
+    const mask = this.maskTex(f), z0 = f.cam.t[2], pxcm = f.cam.f / z0, N = this.hair.reduce((n, c) => n + c.strands, 0);
     // Jeder Durchgang zeichnet genau so viele Haare, wie bei echter Haardicke sichtbar wären
-    const share = Math.min(1, Math.max(0.02, 0.0145 * pxcm)), cnt = Math.max(1, Math.round(N * share));
+    const share = Math.min(1, (Math.max(0.02, 0.0145 * pxcm) * this.parts) / this.hair.length), cnt = Math.max(1, Math.round(N * share));
     for (let k = 0; k < o.passes; k++) {
       const i = this.n;
       const jx = ((((i + 1) * 0.7548776662) % 1) - 0.5) * (2.2 / FW), jy = ((((i + 1) * 0.569840291) % 1) - 0.5) * (2.2 / FH);
@@ -401,11 +430,16 @@ export class Stage {
       gl.uniform1f(h.u('uSeed'), (i * 0.618034) % 1);
       this.bind(2, mask);
       gl.uniform1i(h.u('uMask'), 2);
-      gl.bindVertexArray(this.hairVao);
-      const seg = (a: number, b: number) => { const s = this.hair!.first[a], e = this.hair!.first[b]; if (e > s) gl.drawElements(gl.LINES, e - s, gl.UNSIGNED_INT, s * 4); };
-      const a = this.shift % N, b = a + cnt;
-      if (b <= N) seg(a, b); else { seg(a, N); seg(0, b - N); }
-      this.shift = b % N;
+      // fortlaufendes Fenster über alle Teile
+      let at = this.shift % N, rest = cnt, c = 0;
+      while (at >= this.hair[c].strands) at -= this.hair[c++].strands;
+      while (rest > 0) {
+        const q = this.hair[c], n = Math.min(rest, q.strands - at), s = q.first[at], e = q.first[at + n];
+        gl.bindVertexArray(q.vao);
+        if (e > s) gl.drawElements(gl.LINES, e - s, gl.UNSIGNED_INT, s * 4);
+        rest -= n; at = 0; c = (c + 1) % this.hair.length;
+      }
+      this.shift = (this.shift + cnt) % N;
       // aufsummieren
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.acc.f);
       gl.disable(gl.DEPTH_TEST);
@@ -425,7 +459,9 @@ export class Stage {
 
   private finish(f: Frame, split: number) {
     const gl = this.gl, p = this.finP;
-    const plate = this.picTex(f.plate), photo = this.picTex(f.photo);
+    const get = (q: Pic) => this.picTex(q) ?? this.small.get(q) ?? null;
+    let plate = split < 1 ? get(f.plate) : null, photo = split > 0 ? get(f.photo) : null;
+    plate ??= photo; photo ??= plate;
     if (!plate || !photo) return;
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, FW, FH);
@@ -444,6 +480,8 @@ export class Stage {
   }
   /** Nur die Vorher/Nachher-Grenze verschieben, ohne neu zu rechnen */
   resplit(f: Frame, split: number) { if (this.last === f) this.finish(f, split); }
+  /** Nur das echte Foto zeigen */
+  photo(f: Frame) { this.last = null; this.finish(f, 1.01); }
   /** Mittlere Farbe der gezeichneten Haare (linear) dort, wo `on` zutrifft; dazu die Deckung */
   measure(on?: (x: number, y: number) => boolean): { mean: V3; alpha: Uint8Array } {
     const gl = this.gl, half = !!gl.getExtension('EXT_color_buffer_float') || !!gl.getExtension('EXT_color_buffer_half_float'), px = half ? new Float32Array(FW * FH * 4) : new Uint8Array(FW * FH * 4);
@@ -460,7 +498,7 @@ export class Stage {
     }
     return { mean: n > 60 ? (m.map((v) => v / n) as V3) : [0, 0, 0], alpha };
   }
-  get ready() { return !!this.hair; }
+  get ready() { return this.hair.length > 0; }
   invalidate() { this.sig = ''; }
   /** Grafikspeicher zurückgeben */
   free() { this.gl.getExtension('WEBGL_lose_context')?.loseContext(); }
